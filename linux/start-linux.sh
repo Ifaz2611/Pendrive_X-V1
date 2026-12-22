@@ -29,6 +29,7 @@ source "$USB_DIR/tools/common.sh" 2>/dev/null || {
     exit 1
 }
 px_load_config "$USB_DIR"
+px_split_extra_args
 
 # ── CLI flags
 ENGINE_OVERRIDE=""
@@ -224,7 +225,6 @@ if [[ "$INFERENCE_ENGINE" == "llamacpp" ]]; then
         MMPROJ_ARG=(--mmproj "$PX_MMPROJ_PATH")
         echo -e "${DGRAY}  Vision projector: ${PX_MMPROJ_FILE}${NC}"
     fi
-    # shellcheck disable=SC2086
     "$LLAMA_SERVER" \
         -m "$PX_MODEL_PATH" \
         "${MMPROJ_ARG[@]}" \
@@ -234,7 +234,7 @@ if [[ "$INFERENCE_ENGINE" == "llamacpp" ]]; then
         -c "$PENDRIVE_CTX" \
         -t "$PENDRIVE_THREADS" \
         --alias "$PX_MODEL_LOCAL" \
-        ${LLAMACPP_EXTRA_ARGS:-} >/dev/null 2>&1 &
+        ${PX_EXTRA_ARGS[@]+"${PX_EXTRA_ARGS[@]}"} >/dev/null 2>&1 &
     LLAMA_PID=$!
     renice -n -1 -p "$LLAMA_PID" &>/dev/null || true
     HEALTH_URL="http://127.0.0.1:${ENGINE_PORT}/health"

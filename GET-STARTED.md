@@ -11,7 +11,7 @@ A friendly, step-by-step guide for first-time users.
 - Internet access **for the first install only**
 - A 64-bit computer (Windows, macOS, or Linux)
 
-> 💡 Not sure which model to pick? Start with **model 1** (best quality) or **model 5** (lightweight, works on almost anything). You can add more later — re-running the installer never re-downloads what you already have.
+> Not sure which model to pick? Start with **model 1** (best quality) or **model 5** (lightweight, works on almost anything). You can add more later — re-running the installer never re-downloads what you already have.
 
 ---
 
@@ -20,7 +20,7 @@ A friendly, step-by-step guide for first-time users.
 FAT32 drives **cannot** hold the model files (they have a 4 GB per-file limit). You need **exFAT** (or NTFS / ext4).
 
 **Windows:** right-click the drive in File Explorer → **Format** → File system: `exFAT` → Start.
-⚠️ Formatting erases everything on the drive — back up first.
+Formatting erases everything on the drive — back up first.
 
 **Linux:** check with `lsblk -f` or `df -T /media/$USER/YOURUSB`. Reformat with `mkfs.exfat` if needed.
 
@@ -49,16 +49,16 @@ Don't nest the project inside a folder on the drive.
 
 Pick your operating system:
 
-### 🪟 Windows
+### Windows
 
 1. Open the USB drive in File Explorer.
 2. Double-click **`install.bat`**.
 3. When asked for models, type a number like `1`, several like `1,3`, or `all`.
 4. **Wait.** This downloads gigabytes — it can take a while depending on your internet.
-5. ⚠️ **Important:** when the **AnythingLLM installer** window pops up, click **Browse** and choose a folder **inside the USB**, e.g. `E:\anythingllm`. Do *not* pick Program Files — it must live on the drive.
+5. **Important:** when the **AnythingLLM installer** window pops up, click **Browse** and choose a folder **inside the USB**, e.g. `E:\anythingllm`. Do *not* pick Program Files — it must live on the drive.
 6. Close the AnythingLLM installer when it finishes. Installation is done.
 
-### 🐧 Linux
+### Linux
 
 ```bash
 # 1. Go to the USB and make scripts executable
@@ -82,7 +82,7 @@ Non-interactive install:
 bash linux/install-core.sh /media/$USER/YOUR_USB_NAME --engine ollama --models 1,3 --yes
 ```
 
-### 🍎 macOS
+### macOS
 
 No separate install needed — just run the launcher (Step 3). On first launch it downloads the macOS engine and AnythingLLM **directly onto the USB**.
 
@@ -104,7 +104,7 @@ What happens:
 2. **AnythingLLM** (the chat app) opens automatically.
 3. **Keep the terminal window open** the whole time you use the AI.
 
-⏱️ First launch takes longer while the model loads into memory. That's normal.
+First launch takes longer while the model loads into memory. That's normal.
 
 ---
 
@@ -155,7 +155,7 @@ Never unplug while it's running — chats and settings save to the drive and cou
 
 **Can I move it between computers?** Yes — that's the point. Just plug into any PC and run the launcher. Your chats and settings travel with the drive.
 
-**Is my data private?** Chats, models, and settings all live on the USB in `anythingllm_data/`. Nothing is sent anywhere. ⚠️ But anyone who gets the drive can read it — use BitLocker or VeraCrypt if it holds sensitive info.
+**Is my data private?** Chats, models, and settings all live on the USB in `anythingllm_data/`. Nothing is sent anywhere. But anyone who gets the drive can read it — use BitLocker or VeraCrypt if it holds sensitive info.
 
 **Which engine should I choose?**
 
@@ -189,6 +189,6 @@ Still stuck? Check `anythingllm_data/logs/` on the USB for detailed logs.
 
 ## What's next?
 
-- 📖 Full technical reference: [`README.md`](README.md)
-- 🛠️ Contribute or report issues: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
-- 📜 License: Apache 2.0 — [`LICENSE`](LICENSE)
+- Full technical reference: [`README.md`](README.md)
+- Contribute or report issues: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
+- License: Apache 2.0 — [`LICENSE`](LICENSE)

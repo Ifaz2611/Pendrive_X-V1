@@ -32,6 +32,19 @@ param(
     [switch]$Help
 )
 
+# Accept arguments forwarded safely through environment variables by install.bat
+# (avoids interpolating untrusted CLI values into a PowerShell command line).
+if (-not $Models -and $env:PX_MODELS) { $Models = $env:PX_MODELS }
+if (-not $CustomUrl -and $env:PX_CUSTOM_URL) { $CustomUrl = $env:PX_CUSTOM_URL }
+if (-not $CustomName -and $env:PX_CUSTOM_NAME) { $CustomName = $env:PX_CUSTOM_NAME }
+if (-not $Quant -and $env:PX_QUANT) { $Quant = $env:PX_QUANT }
+if (-not $Search -and $env:PX_SEARCH) { $Search = $env:PX_SEARCH }
+if (-not $EmbeddingModel -and $env:PX_EMBEDDING_MODEL) { $EmbeddingModel = $env:PX_EMBEDDING_MODEL }
+if (-not $Engine -and $env:PX_ENGINE) { $Engine = $env:PX_ENGINE }
+if (-not $UpdateEngine -and $env:PX_UPDATE_ENGINE -eq "1") { $UpdateEngine = $true }
+if (-not $Yes -and $env:PX_YES -eq "1") { $Yes = $true }
+if (-not $Help -and $env:PX_HELP -eq "1") { $Help = $true }
+
 # Set the error action preference to continue on non-terminating errors so the script doesn't halt unexpectedly.
 $ErrorActionPreference = "Continue"
 # Determine the directory where this script is located (assumed to be the root of the USB drive).
@@ -56,15 +69,19 @@ $VersionsFile = Join-Path $USB_Drive "versions.env"
 $OllamaVersion = "latest"
 $OllamaWinURL = "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip"
 $AnythingLLMWinURL = "https://cdn.anythingllm.com/latest/AnythingLLMDesktop.exe"
+$OllamaWinSHA256 = ""
+$AnythingLLMWinSHA256 = ""
 
 # Check if a 'versions.env' file exists to override default download URLs and versions.
-if (Test-Path $VersionsFile) {
+if (Test-Path -LiteralPath $VersionsFile) {
     try {
         # Parse the versions.env file line by line using regex to extract URLs and versions.
-        Get-Content $VersionsFile | ForEach-Object {
+        Get-Content -LiteralPath $VersionsFile | ForEach-Object {
             if ($_ -match '^\s*OLLAMA_WIN_URL\s*=\s*(.+)\s*$') { $OllamaWinURL = $Matches[1].Trim() }
             if ($_ -match '^\s*ANYTHINGLLM_WIN_URL\s*=\s*(.+)\s*$') { $AnythingLLMWinURL = $Matches[1].Trim() }
             if ($_ -match '^\s*OLLAMA_VERSION\s*=\s*(.+)\s*$') { $OllamaVersion = $Matches[1].Trim() }
+            if ($_ -match '^\s*OLLAMA_WIN_SHA256\s*=\s*(.+)\s*$') { $OllamaWinSHA256 = $Matches[1].Trim() }
+            if ($_ -match '^\s*ANYTHINGLLM_WIN_SHA256\s*=\s*(.+)\s*$') { $AnythingLLMWinSHA256 = $Matches[1].Trim() }
         }
     } catch {}
 }
@@ -138,6 +155,57 @@ function Write-TextFile {
     param([string]$Path, [string[]]$Lines)
     $enc = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllLines($Path, $Lines, $enc)
+}
+
+# Append lines to a UTF-8 file without adding a BOM.
+function Add-TextFileLines {
+    param([string]$Path, [string[]]$Lines)
+    $existing = @()
+    if (Test-Path -LiteralPath $Path) {
+        try { $existing = @(Get-Content -LiteralPath $Path -ErrorAction Stop) } catch { $existing = @() }
+    }
+    Write-TextFile -Path $Path -Lines @($existing + $Lines)
+}
+
+# Strip CR/LF/NUL so a value can never inject extra dotenv keys.
+function ConvertTo-EnvValue {
+    param([string]$Value)
+    if ($null -eq $Value) { return "" }
+    return ($Value -replace '[\r\n\u0000]', '').Trim()
+}
+
+# Sanitise a model alias/filename to a safe basename (no path traversal).
+function ConvertTo-SafeName {
+    param([string]$Value, [string]$Fallback = "custom")
+    if ($null -eq $Value) { $Value = "" }
+    $Value = $Value.Trim().ToLower() -replace '\s+', '-'
+    $Value = $Value -replace '[^a-z0-9._-]', ''
+    while ($Value -match '\.\.') { $Value = $Value -replace '\.\.', '.' }
+    $Value = $Value.TrimStart('.')
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $Fallback }
+    return $Value
+}
+
+# Reject archive entries that would escape the destination (zip-slip).
+function Expand-ZipSafe {
+    param([string]$Archive, [string]$Dest)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    $destFull = [System.IO.Path]::GetFullPath($Dest)
+    if (-not $destFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+        $destFull += [System.IO.Path]::DirectorySeparatorChar
+    }
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $target = [System.IO.Path]::GetFullPath((Join-Path $destFull $entry.FullName))
+            if (-not $target.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Unsafe archive entry: $($entry.FullName)"
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+    Expand-Archive -LiteralPath $Archive -DestinationPath $Dest -Force -ErrorAction Stop
 }
 
 # Update a key in-place, appending it when missing. Preserves comments/order.
@@ -603,7 +671,7 @@ function Test-FileSHA256 {
     if ([string]::IsNullOrWhiteSpace($Expected)) { return $true }
     try {
         # Calculate the file's hash and compare it case-insensitively to the expected hash.
-        $hash = (Get-FileHash -Path $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+        $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
         return $hash -eq $Expected.ToLower()
     } catch { return $false } # Return false if hashing fails
 }
@@ -630,8 +698,8 @@ function Get-USBFreeSpaceGB {
 # Function to check if a downloaded file exists and meets the minimum expected size.
 function Test-DownloadedFile {
     param([string]$Path, [long]$MinSize)
-    if (-Not (Test-Path $Path)) { return $false }
-    $fileSize = (Get-Item $Path).Length
+    if (-Not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    $fileSize = (Get-Item -LiteralPath $Path).Length
     # Return true only if the file size is strictly greater than the minimum threshold.
     return $fileSize -gt $MinSize
 }
@@ -649,6 +717,11 @@ function Invoke-SafeDownload {
         [string]$Name,
         [string]$ExpectedSHA256 = ""
     )
+    # Only fetch over HTTP(S); reject file://, ftp:// and other schemes.
+    if ($Url -notmatch '^https?://') {
+        Write-Host "      Refusing non-HTTP(S) URL: $Url" -ForegroundColor Red
+        return $false
+    }
     # Use a .part extension for incomplete downloads to prevent using partial files.
     $tmp = "$Dest.part"
     $success = $false
@@ -661,15 +734,15 @@ function Invoke-SafeDownload {
         # Resume support: keep .part if present and use curl -C -
         # Check for an existing .part file to support download resumption.
         $resumeFlag = @()
-        if (Test-Path $tmp) {
-            $existing = (Get-Item $tmp).Length
+        if (Test-Path -LiteralPath $tmp) {
+            $existing = (Get-Item -LiteralPath $tmp).Length
             # Resume only if the existing file is partial (greater than 0 but less than MinSize).
             if ($existing -gt 0 -and $existing -lt $MinSize) {
                 Write-Host "      Resuming from $existing bytes..." -ForegroundColor DarkGray
                 $resumeFlag = @("-C", "-") # Curl flag for resuming
             } else {
                 # Remove invalid or fully downloaded/corrupted temp file.
-                Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
             }
         }
         # Secure TLS: removed --ssl-no-revoke; use --fail for HTTP errors, -L follow redirects
@@ -679,7 +752,7 @@ function Invoke-SafeDownload {
         $curlOk = ($LASTEXITCODE -eq 0)
         # curl -C - returns 33 if range not satisfiable (already complete) — treat as ok
         # Handle edge case where curl returns exit code 33 but the file is actually complete.
-        if (-not $curlOk -and (Test-Path $tmp) -and (Test-DownloadedFile -Path $tmp -MinSize $MinSize)) {
+        if (-not $curlOk -and (Test-Path -LiteralPath $tmp) -and (Test-DownloadedFile -Path $tmp -MinSize $MinSize)) {
             $curlOk = $true
         }
         # If download succeeded and file meets size requirements, proceed to verification.
@@ -689,29 +762,29 @@ function Invoke-SafeDownload {
             if (-not [string]::IsNullOrWhiteSpace($ExpectedSHA256)) {
                 if (-not (Test-FileSHA256 -Path $tmp -Expected $ExpectedSHA256)) {
                     Write-Host "      SHA256 mismatch — deleting and retrying..." -ForegroundColor Red
-                    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
                     continue # Skip to next attempt
                 } else {
                     Write-Host "      SHA256 verified." -ForegroundColor Green
                 }
             }
             # Move the completed temp file to its final destination.
-            Move-Item $tmp $Dest -Force
+            Move-Item -LiteralPath $tmp -Destination $Dest -Force
             $success = $true
             break # Exit the retry loop
         }
-        if (Test-Path $tmp) {
-            $actualMB = [math]::Round((Get-Item $tmp).Length / 1MB, 2)
+        if (Test-Path -LiteralPath $tmp) {
+            $actualMB = [math]::Round((Get-Item -LiteralPath $tmp).Length / 1MB, 2)
             Write-Host "      File seems too small ($actualMB MB). May be incomplete." -ForegroundColor Red
         }
         # On failure, keep .part for resume next attempt; only remove if size 0
         # Clean up the temp file only if it's completely empty (0 bytes); otherwise keep it for the next resume attempt.
-        if (Test-Path $tmp) {
-            if ((Get-Item $tmp).Length -eq 0) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $tmp) {
+            if ((Get-Item -LiteralPath $tmp).Length -eq 0) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
         }
     }
     # Final cleanup if all attempts failed.
-    if (-not $success) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+    if (-not $success) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     return $success
 }
 
@@ -955,6 +1028,9 @@ if ($HasCustom) {
     # Validate the custom URL input.
     if ([string]::IsNullOrWhiteSpace($customURL)) {
         Write-Host "  No URL entered - skipping custom model." -ForegroundColor Red
+    } elseif ($customURL.Trim() -notmatch '^https?://') {
+        Write-Host "  ERROR: Custom URL must start with https:// or http:// - skipping custom model." -ForegroundColor Red
+        $customURL = $null
     } elseif ($customURL -notmatch "\.gguf") {
         # Warn the user if the URL doesn't look like a valid GGUF file.
         Write-Host "  WARNING: URL does not end in .gguf - this may not be a valid model file." -ForegroundColor Red
@@ -967,9 +1043,11 @@ if ($HasCustom) {
 
     # Process the custom model if a valid URL was provided.
     if ($customURL) {
-        # Extract the filename from the URL.
-        $customFile = $customURL.Split("/")[-1].Split("?")[0]
-        if (-Not $customFile.EndsWith(".gguf")) { $customFile = "$customFile.gguf" }
+        # Extract the filename from the URL (strip query/fragment, sanitise to a basename).
+        $customFile = ($customURL.Trim() -split '[?#]')[0]
+        $customFile = $customFile.Split("/")[-1]
+        $customFile = ConvertTo-SafeName -Value $customFile -Fallback "custom.gguf"
+        if ($customFile -notmatch '\.gguf$') { $customFile = "$customFile.gguf" }
 
         # Determine the local alias name for the custom model.
         if (-not [string]::IsNullOrWhiteSpace($CustomName)) {
@@ -981,7 +1059,7 @@ if ($HasCustom) {
             $customLocalName = "custom-local"
         }
         # Sanitize the local name to ensure it's URL/file safe and ends with '-local'.
-        $customLocalName = $customLocalName.Trim().ToLower() -replace '\s+', '-'
+        $customLocalName = ConvertTo-SafeName -Value $customLocalName -Fallback "custom-local"
         if ($customLocalName -notmatch '-local$') { $customLocalName = "$customLocalName-local" }
 
         # Prompt for a custom system prompt, defaulting to a generic helpful assistant prompt.
@@ -989,6 +1067,7 @@ if ($HasCustom) {
         if ([string]::IsNullOrWhiteSpace($customPrompt)) {
             $customPrompt = "You are a helpful AI assistant."
         }
+        $customPrompt = (ConvertTo-EnvValue $customPrompt) -replace '"""', "''"
 
         # Construct the custom model hashtable and add it to the selection array.
         $customModel = @{
@@ -1232,7 +1311,8 @@ foreach ($m in $SelectedModels) {
         $lines += "PARAMETER temperature 0.7"
         $lines += "PARAMETER top_p 0.9"
         if ($m.Prompt) {
-            $lines += "SYSTEM `"`"`"$($m.Prompt)`"`"`""
+            $safePrompt = ((ConvertTo-EnvValue $m.Prompt) -replace '"""', "''")
+            $lines += "SYSTEM `"`"`"$safePrompt`"`"`""
         }
     }
 
@@ -1252,7 +1332,8 @@ if ($firstChatModel.Type -ne "embedding" -and $firstChatModel.Type -ne "reranker
     $legacyLines += "PARAMETER temperature 0.7"
     $legacyLines += "PARAMETER top_p 0.9"
     if ($firstChatModel.Prompt) {
-        $legacyLines += "SYSTEM `"`"`"$($firstChatModel.Prompt)`"`"`""
+        $safePrompt = ((ConvertTo-EnvValue $firstChatModel.Prompt) -replace '"""', "''")
+        $legacyLines += "SYSTEM `"`"`"$safePrompt`"`"`""
     }
 }
 Write-TextFile -Path "$USB_Drive\models\Modelfile" -Lines $legacyLines
@@ -1296,13 +1377,16 @@ if ($InstallOllama) {
     if (Test-Path "$USB_Drive\ollama\ollama.exe") {
         Write-Host "      Ollama already installed! Skipping..." -ForegroundColor Green
     } else {
+        if (-not $OllamaWinSHA256) {
+            Write-Host "      Note: set OLLAMA_WIN_SHA256 in versions.env to verify this download." -ForegroundColor DarkGray
+        }
         # Download the Ollama zip archive.
-        $ok = Invoke-SafeDownload -Url $OllamaURL -Dest $OllamaDest -MinSize 10000000 -Name "Ollama Engine" -ExpectedSHA256 ""
+        $ok = Invoke-SafeDownload -Url $OllamaURL -Dest $OllamaDest -MinSize 10000000 -Name "Ollama Engine" -ExpectedSHA256 $OllamaWinSHA256
         if ($ok) {
             Write-Host "      Extracting Ollama..." -ForegroundColor Yellow
             try {
                 # Extract the zip archive and clean up the installer.
-                Expand-Archive -Path $OllamaDest -DestinationPath "$USB_Drive\ollama" -Force
+                Expand-ZipSafe -Archive $OllamaDest -Dest "$USB_Drive\ollama"
                 Remove-Item $OllamaDest -Force -ErrorAction SilentlyContinue
                 Write-Host "      Ollama Setup Complete!" -ForegroundColor Green
             } catch {
@@ -1351,18 +1435,19 @@ if (Test-Path $ExistingApp -PathType Leaf) {
     Write-Host "      Found existing AI: anythingllm\AnythingLLM.exe ($size MB)" -ForegroundColor Green
     Write-Host "      AnythingLLM already set up! Skipping download..." -ForegroundColor Green
 } else {
-    # Download the AnythingLLM installer if it's missing or incomplete.
-    if (-Not (Test-Path $InstallerDest) -or (Get-Item $InstallerDest).Length -lt 10000000) {
-        Write-Host "      Downloading installer..." -ForegroundColor Magenta
-        $ok = Invoke-SafeDownload -Url $AnythingLLMURL -Dest $InstallerDest -MinSize 10000000 -Name "AnythingLLM Installer" -ExpectedSHA256 ""
-        if (-not $ok) {
-            Write-Host "      ERROR: AnythingLLM download failed!" -ForegroundColor Red
-            $downloadErrors += "AnythingLLM"
-        }
+    # Always fetch a fresh installer so a stale/unverified file can't be reused.
+    Write-Host "      Downloading installer..." -ForegroundColor Magenta
+    if (-not $AnythingLLMWinSHA256) {
+        Write-Host "      Note: set ANYTHINGLLM_WIN_SHA256 in versions.env to verify this download." -ForegroundColor DarkGray
+    }
+    $ok = Invoke-SafeDownload -Url $AnythingLLMURL -Dest $InstallerDest -MinSize 10000000 -Name "AnythingLLM Installer" -ExpectedSHA256 $AnythingLLMWinSHA256
+    if (-not $ok) {
+        Write-Host "      ERROR: AnythingLLM download failed!" -ForegroundColor Red
+        $downloadErrors += "AnythingLLM"
     }
 
     # Launch the AnythingLLM installer for manual user configuration.
-    if (Test-Path $InstallerDest) {
+    if ($ok -and (Test-Path -LiteralPath $InstallerDest)) {
         Write-Host ""
         Write-Host "  **********************************************************" -ForegroundColor Red
         Write-Host "  *  STOP! MANUAL ACTION REQUIRED!                          *" -ForegroundColor Red
@@ -1490,7 +1575,8 @@ New-Item -ItemType Directory -Force -Path $storageDir | Out-Null
 
 $firstChatModel = $SelectedModels | Where-Object { -not $_.Type -or $_.Type -in @("llm", "vision") } | Select-Object -First 1
 if (-not $firstChatModel) { $firstChatModel = $SelectedModels[0] }
-$firstModelLocal = $firstChatModel.Local
+$firstModelLocal = (ConvertTo-EnvValue $firstChatModel.Local) -replace '[^A-Za-z0-9._:/-]', ''
+if (-not $firstModelLocal) { $firstModelLocal = "local" }
 
 $firstEmbedModel = $SelectedModels | Where-Object { $_.Type -eq "embedding" -or $_.Label -eq "EMBEDDING" -or $_.Local -match "embed|bge" } | Select-Object -First 1
 $embedLocal = if ($EmbeddingModel) {
@@ -1500,6 +1586,8 @@ $embedLocal = if ($EmbeddingModel) {
 } else {
     "nomic-embed-local"
 }
+$embedLocal = (ConvertTo-EnvValue $embedLocal) -replace '[^A-Za-z0-9._:/-]', ''
+if (-not $embedLocal) { $embedLocal = "nomic-embed-local" }
 
 $envFilePath = "$storageDir\.env"
 
@@ -1548,30 +1636,36 @@ VECTOR_DB=lancedb
 "@
 
     # Write the configuration if it doesn't already exist.
-    if (-Not (Test-Path $envFilePath)) {
+    if (-Not (Test-Path -LiteralPath $envFilePath)) {
         Write-TextFile -Path $envFilePath -Lines @($envContent)
         Write-Host "      AnythingLLM configured to use: $firstModelLocal" -ForegroundColor Green
         Write-Host "      Local RAG embedding endpoint: Ollama @ $embedLocal" -ForegroundColor Green
     } else {
         # If the file exists, check if it's already configured for Ollama to preserve user settings.
-        $existing = Get-Content $envFilePath -Raw -ErrorAction SilentlyContinue
+        $existing = Get-Content -LiteralPath $envFilePath -Raw -ErrorAction SilentlyContinue
         if ($existing -match 'LLM_PROVIDER=ollama') {
             Write-Host "      AnythingLLM already configured for Ollama — preserving user settings." -ForegroundColor Green
             $needsPatch = $false
             if ($existing -notmatch 'OLLAMA_MODEL_PREF=') {
-                Add-Content -Path $envFilePath -Value "OLLAMA_MODEL_PREF=$firstModelLocal" -Encoding UTF8
+                Add-TextFileLines -Path $envFilePath -Lines @("OLLAMA_MODEL_PREF=$firstModelLocal")
                 $needsPatch = $true
             }
             if ($existing -notmatch 'OLLAMA_MODEL_TOKEN_LIMIT=') {
-                Add-Content -Path $envFilePath -Value "OLLAMA_MODEL_TOKEN_LIMIT=4096" -Encoding UTF8
+                Add-TextFileLines -Path $envFilePath -Lines @("OLLAMA_MODEL_TOKEN_LIMIT=4096")
                 $needsPatch = $true
             }
             if ($existing -match 'EMBEDDING_ENGINE=native') {
-                $existing = $existing -replace 'EMBEDDING_ENGINE=native', "EMBEDDING_ENGINE=ollama`r`nEMBEDDING_BASE_PATH=http://127.0.0.1:11434`r`nEMBEDDING_MODEL_PREF=$embedLocal`r`nEMBEDDING_MODEL_MAX_CHUNK_LENGTH=8192"
+                $replacement = "EMBEDDING_ENGINE=ollama`r`nEMBEDDING_BASE_PATH=http://127.0.0.1:11434`r`nEMBEDDING_MODEL_PREF=$embedLocal`r`nEMBEDDING_MODEL_MAX_CHUNK_LENGTH=8192"
+                $existing = $existing.Replace('EMBEDDING_ENGINE=native', $replacement)
                 Write-TextFile -Path $envFilePath -Lines @($existing)
                 $needsPatch = $true
             } elseif ($existing -notmatch 'EMBEDDING_ENGINE=') {
-                Add-Content -Path $envFilePath -Value "EMBEDDING_ENGINE=ollama`r`nEMBEDDING_BASE_PATH=http://127.0.0.1:11434`r`nEMBEDDING_MODEL_PREF=$embedLocal`r`nEMBEDDING_MODEL_MAX_CHUNK_LENGTH=8192" -Encoding UTF8
+                Add-TextFileLines -Path $envFilePath -Lines @(
+                    "EMBEDDING_ENGINE=ollama",
+                    "EMBEDDING_BASE_PATH=http://127.0.0.1:11434",
+                    "EMBEDDING_MODEL_PREF=$embedLocal",
+                    "EMBEDDING_MODEL_MAX_CHUNK_LENGTH=8192"
+                )
                 $needsPatch = $true
             }
             # Log if a custom token limit was preserved.

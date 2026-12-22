@@ -55,32 +55,59 @@ if ($Variant -eq "auto") {
 if ($Variant -eq "auto" -or $Variant -eq "rocm" -or $Variant -eq "metal") { $Variant = "vulkan" }
 
 $MainUrl = ""
+$MainSha = ""
 $RuntimeUrl = ""
+$RuntimeSha = ""
 switch ($Variant) {
     "cuda" {
         $MainUrl = $cfg["LLAMACPP_WIN_CUDA_URL"]
+        $MainSha = $cfg["LLAMACPP_WIN_CUDA_SHA256"]
         $RuntimeUrl = $cfg["LLAMACPP_WIN_CUDA_RUNTIME_URL"]
+        $RuntimeSha = $cfg["LLAMACPP_WIN_CUDA_RUNTIME_SHA256"]
     }
-    "vulkan" { $MainUrl = $cfg["LLAMACPP_WIN_VULKAN_URL"] }
-    "cpu" { $MainUrl = $cfg["LLAMACPP_WIN_CPU_URL"] }
+    "vulkan" {
+        $MainUrl = $cfg["LLAMACPP_WIN_VULKAN_URL"]
+        $MainSha = $cfg["LLAMACPP_WIN_VULKAN_SHA256"]
+    }
+    "cpu" {
+        $MainUrl = $cfg["LLAMACPP_WIN_CPU_URL"]
+        $MainSha = $cfg["LLAMACPP_WIN_CPU_SHA256"]
+    }
 }
-if (-not $MainUrl) { $MainUrl = $cfg["LLAMACPP_WIN_URL"] }
+if (-not $MainUrl) {
+    $MainUrl = $cfg["LLAMACPP_WIN_URL"]
+    $MainSha = $cfg["LLAMACPP_WIN_SHA256"]
+}
 if (-not $MainUrl) {
     Write-Host "ERROR: No llama.cpp Windows URL configured in versions.env" -ForegroundColor Red
     exit 1
 }
 
 # -----------------------------------------------------------------
-# Download helper
+# Download / extract helpers
 # -----------------------------------------------------------------
 function Invoke-Download {
-    param([string]$Url, [string]$Dest, [long]$MinBytes = 5000000)
+    param([string]$Url, [string]$Dest, [long]$MinBytes = 5000000, [string]$ExpectedSHA256 = "")
+    if ($Url -notmatch '^https?://') {
+        Write-Host "    Refusing non-HTTP(S) URL: $Url" -ForegroundColor Red
+        return $false
+    }
     $part = "$Dest.part"
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         if ($attempt -gt 1) { Write-Host "    Retry $attempt..." -ForegroundColor Yellow }
         $curlArgs = @("-L", "--fail", "--progress-bar", "--retry", "2", "--retry-delay", "5", "-o", $part, $Url)
         & curl.exe @curlArgs
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt $MinBytes) {
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedSHA256)) {
+                try {
+                    $actual = (Get-FileHash -LiteralPath $part -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+                } catch { $actual = "" }
+                if ($actual -ne $ExpectedSHA256.ToLower()) {
+                    Write-Host "    SHA-256 verification failed for $Url - deleting download" -ForegroundColor Red
+                    Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+                    continue
+                }
+            }
             Move-Item -LiteralPath $part -Destination $Dest -Force
             return $true
         }
@@ -92,6 +119,25 @@ function Invoke-Download {
     return $false
 }
 
+function Expand-ZipSafe {
+    param([string]$Archive, [string]$Dest)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    $destFull = [System.IO.Path]::GetFullPath($Dest)
+    if (-not $destFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+        $destFull += [System.IO.Path]::DirectorySeparatorChar
+    }
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $target = [System.IO.Path]::GetFullPath((Join-Path $destFull $entry.FullName))
+            if (-not $target.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Unsafe archive entry: $($entry.FullName)"
+            }
+        }
+    } finally { $zip.Dispose() }
+    Expand-Archive -LiteralPath $Archive -DestinationPath $Dest -Force -ErrorAction Stop
+}
+
 $InstallerData = Join-Path $UsbRoot "installer_data"
 $TmpDir = Join-Path $InstallerData "llamacpp-tmp"
 New-Item -ItemType Directory -Force -Path $InstallerData | Out-Null
@@ -101,14 +147,14 @@ New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 Write-Host "[*] Installing llama.cpp $LlamaVersion ($Variant)" -ForegroundColor Cyan
 Write-Host "    URL: $MainUrl" -ForegroundColor DarkGray
 $Archive = Join-Path $InstallerData "llamacpp-$Variant.zip"
-if (-not (Invoke-Download -Url $MainUrl -Dest $Archive)) {
+if (-not (Invoke-Download -Url $MainUrl -Dest $Archive -ExpectedSHA256 $MainSha)) {
     Write-Host "ERROR: llama.cpp download failed." -ForegroundColor Red
     exit 1
 }
 
 Write-Host "[*] Extracting..." -ForegroundColor DarkGray
 try {
-    Expand-Archive -LiteralPath $Archive -DestinationPath $TmpDir -Force
+    Expand-ZipSafe -Archive $Archive -Dest $TmpDir
 } catch {
     Write-Host "ERROR: could not extract llama.cpp archive: $_" -ForegroundColor Red
     Remove-Item -LiteralPath $Archive -Force -ErrorAction SilentlyContinue
@@ -119,8 +165,8 @@ try {
 $RuntimeDir = Join-Path $TmpDir "runtime"
 if ($RuntimeUrl) {
     $RuntimeArchive = Join-Path $InstallerData "llamacpp-cudart.zip"
-    if (Invoke-Download -Url $RuntimeUrl -Dest $RuntimeArchive) {
-        try { Expand-Archive -LiteralPath $RuntimeArchive -DestinationPath $RuntimeDir -Force } catch { }
+    if (Invoke-Download -Url $RuntimeUrl -Dest $RuntimeArchive -ExpectedSHA256 $RuntimeSha) {
+        try { Expand-ZipSafe -Archive $RuntimeArchive -Dest $RuntimeDir } catch { }
     }
     Remove-Item -LiteralPath $RuntimeArchive -Force -ErrorAction SilentlyContinue
 }

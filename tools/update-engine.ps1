@@ -74,7 +74,11 @@ function Write-Fail($msg) {
 # Download / extract helpers
 # -----------------------------------------------------------------
 function Invoke-Download {
-    param([string]$Url, [string]$Dest, [long]$MinBytes = 1000000)
+    param([string]$Url, [string]$Dest, [long]$MinBytes = 1000000, [string]$ExpectedSHA256 = "")
+    if ($Url -notmatch '^https?://') {
+        Write-Warn "Refusing non-HTTP(S) URL: $Url"
+        return $false
+    }
     $part = "$Dest.part"
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         if ($attempt -gt 1) { Write-Host "    Retry $attempt..." -ForegroundColor Yellow }
@@ -82,6 +86,16 @@ function Invoke-Download {
         $curlArgs = @("-L", "--fail", "--progress-bar", "--retry", "2", "--retry-delay", "5", "-o", $part, $Url)
         & curl.exe @curlArgs
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt $MinBytes) {
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedSHA256)) {
+                try {
+                    $actual = (Get-FileHash -LiteralPath $part -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+                } catch { $actual = "" }
+                if ($actual -ne $ExpectedSHA256.ToLower()) {
+                    Write-Warn "SHA-256 verification failed for $Url - deleting download"
+                    Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+                    continue
+                }
+            }
             Move-Item -LiteralPath $part -Destination $Dest -Force
             return $true
         }
@@ -94,6 +108,20 @@ function Expand-ZipSafe {
     param([string]$Archive, [string]$Dest)
     try {
         New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        $destFull = [System.IO.Path]::GetFullPath($Dest)
+        if (-not $destFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+            $destFull += [System.IO.Path]::DirectorySeparatorChar
+        }
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+        try {
+            foreach ($entry in $zip.Entries) {
+                $target = [System.IO.Path]::GetFullPath((Join-Path $destFull $entry.FullName))
+                if (-not $target.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Unsafe archive entry: $($entry.FullName)"
+                }
+            }
+        } finally { $zip.Dispose() }
         Expand-Archive -LiteralPath $Archive -DestinationPath $Dest -Force -ErrorAction Stop
         return $true
     } catch {
@@ -106,9 +134,10 @@ function Expand-ZipSafe {
 function Stop-UsbProcesses {
     param([string]$Name)
     try {
+        $prefix = $UsbRoot.TrimEnd('\') + '\'
         Get-Process -Name $Name -ErrorAction SilentlyContinue | ForEach-Object {
             try {
-                if ($_.Path -and $_.Path.StartsWith($UsbRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                if ($_.Path -and $_.Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
                     Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
                 }
             } catch { }
@@ -127,8 +156,9 @@ function Update-Ollama {
     $archive = Join-Path $TmpRoot "ollama-windows-amd64.zip"
     $extract = Join-Path $TmpRoot "ollama-win"
 
+    $sha = if ($cfg.ContainsKey("OLLAMA_WIN_SHA256")) { $cfg["OLLAMA_WIN_SHA256"] } else { "" }
     Write-Step "Updating Ollama $OllamaVersion (Windows)..."
-    if (-not (Invoke-Download -Url $url -Dest $archive -MinBytes 10000000)) {
+    if (-not (Invoke-Download -Url $url -Dest $archive -MinBytes 10000000 -ExpectedSHA256 $sha)) {
         Write-Fail "Ollama download failed"; return
     }
     if (-not (Expand-ZipSafe -Archive $archive -Dest $extract)) {
@@ -166,12 +196,12 @@ function Update-AnythingLLM {
     $installer = Join-Path $InstallerData "AnythingLLMDesktop.exe"
     $appExe = Join-Path $target "AnythingLLM.exe"
 
+    $sha = if ($cfg.ContainsKey("ANYTHINGLLM_WIN_SHA256")) { $cfg["ANYTHINGLLM_WIN_SHA256"] } else { "" }
     Write-Step "Updating AnythingLLM $AnythingLLMVersion (Windows)..."
 
-    if ((-not (Test-Path -LiteralPath $installer)) -or ((Get-Item -LiteralPath $installer).Length -lt 10000000)) {
-        if (-not (Invoke-Download -Url $url -Dest $installer -MinBytes 10000000)) {
-            Write-Fail "AnythingLLM download failed"; return
-        }
+    # Always fetch a verified installer for the update (don't reuse stale/unverified files).
+    if (-not (Invoke-Download -Url $url -Dest $installer -MinBytes 10000000 -ExpectedSHA256 $sha)) {
+        Write-Fail "AnythingLLM download failed"; return
     }
 
     Write-Host "    Installing silently to $target ..." -ForegroundColor DarkGray

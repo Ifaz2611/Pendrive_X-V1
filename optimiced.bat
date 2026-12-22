@@ -86,6 +86,13 @@ if exist "%ANYTHINGLLM_CACHE%" (
 :: 5. BUSCAR PUERTO LIBRE (Evita colision con Ollama del host)
 :: ═══════════════════════════════════════════════════════════════
 for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -Command "$l=New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback,0); $l.Start(); $p=$l.LocalEndpoint.Port; $l.Stop(); $p"`) do set "OLLAMA_PORT=%%p"
+set "OLLAMA_PORT_NUM=0"
+for /f "delims=0123456789" %%x in ("%OLLAMA_PORT%") do set "OLLAMA_PORT_NUM=1"
+if "%OLLAMA_PORT_NUM%"=="1" set "OLLAMA_PORT="
+if not defined OLLAMA_PORT (
+    echo [ERROR] No se pudo asignar un puerto libre para Ollama.
+    pause & exit /b 1
+)
 set "OLLAMA_HOST=127.0.0.1:%OLLAMA_PORT%"
 echo [+] Puerto Ollama dinamico asignado: %OLLAMA_PORT%
 
@@ -94,9 +101,9 @@ echo [+] Puerto Ollama dinamico asignado: %OLLAMA_PORT%
 :: ═══════════════════════════════════════════════════════════════
 set "PID_FILE=%DATA_DIR%\.session_pids"
 if exist "%PID_FILE%" (
-    for /f "tokens=1,2" %%a in (%PID_FILE%) do (
-        if not "%%a"=="" if not "%%a"=="0" taskkill /PID %%a /T /F >nul 2>&1
-        if not "%%b"=="" if not "%%b"=="0" taskkill /PID %%b /T /F >nul 2>&1
+    for /f "usebackq tokens=1,2" %%a in ("%PID_FILE%") do (
+        echo %%a| findstr /r "^[0-9][0-9]*$" >nul && if not "%%a"=="0" taskkill /PID %%a /T /F >nul 2>&1
+        echo %%b| findstr /r "^[0-9][0-9]*$" >nul && if not "%%b"=="0" taskkill /PID %%b /T /F >nul 2>&1
     )
     del "%PID_FILE%" 2>nul
 )
@@ -114,9 +121,14 @@ if not exist "%USB_ROOT%anythingllm\AnythingLLM.exe" (
     pause & exit /b 1
 )
 
-:: Lanzar via PowerShell para capturar PID de forma fiable (con escape de comillas simples)
-set "ESC_OLLAMA_EXE=%OLLAMA_DIR:'=''%\ollama.exe"
-for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -Command "$proc=Start-Process -FilePath '%ESC_OLLAMA_EXE%' -ArgumentList 'serve' -WindowStyle Hidden -PassThru; $proc.Id"`) do set "OLLAMA_PID=%%p"
+:: Lanzar via PowerShell para capturar PID de forma fiable.
+:: Path passed through the environment, never interpolated into PowerShell text.
+set "PX_OLLAMA_EXE=%OLLAMA_DIR%\ollama.exe"
+for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -Command "$proc=Start-Process -FilePath $env:PX_OLLAMA_EXE -ArgumentList 'serve' -WindowStyle Hidden -PassThru; $proc.Id"`) do set "OLLAMA_PID=%%p"
+if defined OLLAMA_PID (
+    echo !OLLAMA_PID!| findstr /r "^[0-9][0-9]*$" >nul
+    if errorlevel 1 set "OLLAMA_PID="
+)
 
 if not defined OLLAMA_PID (
     echo [ERROR] No se pudo iniciar Ollama o capturar su PID.
@@ -124,7 +136,7 @@ if not defined OLLAMA_PID (
 )
 
 :: Subir prioridad a AboveNormal (best-effort, no requiere admin)
-powershell -NoProfile -Command "(Get-Process -Id %OLLAMA_PID% -ErrorAction SilentlyContinue).PriorityClass = 'AboveNormal'" >nul 2>&1
+powershell -NoProfile -Command "(Get-Process -Id !OLLAMA_PID! -ErrorAction SilentlyContinue).PriorityClass = 'AboveNormal'" >nul 2>&1
 
 :: ═══════════════════════════════════════════════════════════════
 :: 8. HEALTHCHECK (Polling via PowerShell, mas robusto que curl)
@@ -164,23 +176,18 @@ if exist "%ENV_FILE%" (
         if /I "%%a"=="OLLAMA_MODEL_PREF" if not "%%b"=="" set "SAVED_MODEL=%%b"
     )
 )
-if defined SAVED_MODEL set "DEFAULT_MODEL=%SAVED_MODEL%"
+if defined SAVED_MODEL set "DEFAULT_MODEL=!SAVED_MODEL!"
 :: Validate token limit is numeric, fallback to 4096
-for /f "delims=0123456789" %%x in ("%TOKEN_LIMIT%") do set "TOKEN_LIMIT=4096"
+set "TOKEN_LIMIT_BAD=0"
+for /f "delims=0123456789" %%x in ("!TOKEN_LIMIT!") do set "TOKEN_LIMIT_BAD=1"
+if "!TOKEN_LIMIT_BAD!"=="1" set "TOKEN_LIMIT=4096"
+if "!TOKEN_LIMIT!"=="" set "TOKEN_LIMIT=4096"
 
-(
-    echo LLM_PROVIDER=ollama
-    echo OLLAMA_BASE_PATH=http://%OLLAMA_HOST%
-    echo OLLAMA_MODEL_PREF=%DEFAULT_MODEL%
-    echo OLLAMA_MODEL_TOKEN_LIMIT=%TOKEN_LIMIT%
-    echo EMBEDDING_ENGINE=ollama
-    echo EMBEDDING_BASE_PATH=http://%OLLAMA_HOST%
-    echo EMBEDDING_MODEL_PREF=nomic-embed-local
-    echo EMBEDDING_MODEL_MAX_CHUNK_LENGTH=8192
-    echo VECTOR_DB=lancedb
-) > "%ENV_FILE%"
+:: Write dotenv via PowerShell using environment variables so model values
+:: can never inject extra keys or shell metacharacters.
+powershell -NoProfile -Command "$enc=New-Object System.Text.UTF8Encoding($false); $model=($env:DEFAULT_MODEL -replace '[\r\n\u0000]','').Trim(); $tok=($env:TOKEN_LIMIT -replace '[^0-9]',''); if(-not $tok){$tok='4096'}; $hostAddr=('http://127.0.0.1:' + ($env:OLLAMA_PORT -replace '[^0-9]','')); $lines=@('LLM_PROVIDER=ollama',('OLLAMA_BASE_PATH='+$hostAddr),('OLLAMA_MODEL_PREF='+$model),('OLLAMA_MODEL_TOKEN_LIMIT='+$tok),'EMBEDDING_ENGINE=ollama',('EMBEDDING_BASE_PATH='+$hostAddr),'EMBEDDING_MODEL_PREF=nomic-embed-local','EMBEDDING_MODEL_MAX_CHUNK_LENGTH=8192','VECTOR_DB=lancedb'); [System.IO.File]::WriteAllLines($env:ENV_FILE,$lines,$enc)" >nul 2>&1
 
-echo [+] AnythingLLM configurado: %DEFAULT_MODEL% @ %OLLAMA_HOST% (token_limit=%TOKEN_LIMIT%)
+echo [+] AnythingLLM configurado: !DEFAULT_MODEL! @ %OLLAMA_HOST% (token_limit=%TOKEN_LIMIT%)
 
 :: ═══════════════════════════════════════════════════════════════
 :: 10. LANZAR ANYTHINGLLM (Modo Privacidad Maxima)
@@ -188,21 +195,23 @@ echo [+] AnythingLLM configurado: %DEFAULT_MODEL% @ %OLLAMA_HOST% (token_limit=%
 echo [+] Lanzando interfaz con proteccion de datos...
 pushd "%USB_ROOT%anythingllm"
 
-set "LLM_ARGS=--user-data-dir="%DATA_DIR%" --no-sandbox --disable-gpu-shader-disk-cache --disable-software-rasterizer --disable-dev-shm-usage --disable-metrics --disable-breakpad"
-start "" /Abovenormal "AnythingLLM.exe" %LLM_ARGS%
+start "" /Abovenormal "AnythingLLM.exe" --user-data-dir="%DATA_DIR%" --disable-gpu-shader-disk-cache --disable-software-rasterizer --disable-dev-shm-usage --disable-metrics --disable-breakpad
 
 popd
 
 :: Capturar PID de AnythingLLM (esperar a que aparezca en el sistema)
 timeout /t 2 /nobreak >nul
 for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -Command "$proc=Get-Process 'AnythingLLM' -ErrorAction SilentlyContinue | Select-Object -First 1; if($proc){$proc.Id}else{0}"`) do set "ANYTHINGLLM_PID=%%p"
+if not defined ANYTHINGLLM_PID set "ANYTHINGLLM_PID=0"
+echo !ANYTHINGLLM_PID!| findstr /r "^[0-9][0-9]*$" >nul
+if errorlevel 1 set "ANYTHINGLLM_PID=0"
 
 :: Guardar PIDs para cierre limpio en la proxima ejecucion
 if defined OLLAMA_PID (
-    if defined ANYTHINGLLM_PID if not "%ANYTHINGLLM_PID%"=="0" (
-        echo %OLLAMA_PID% %ANYTHINGLLM_PID% > "%PID_FILE%"
+    if not "!ANYTHINGLLM_PID!"=="0" (
+        echo !OLLAMA_PID! !ANYTHINGLLM_PID! > "%PID_FILE%"
     ) else (
-        echo %OLLAMA_PID% 0 > "%PID_FILE%"
+        echo !OLLAMA_PID! 0 > "%PID_FILE%"
     )
 )
 
@@ -210,7 +219,7 @@ echo.
 echo ===================================================
 echo     SISTEMA ACTIVO - SESION ULTRA-SEGURA
 echo     Ollama API: http://%OLLAMA_HOST%
-echo     Modelo:     %DEFAULT_MODEL%
+echo     Modelo:     !DEFAULT_MODEL!
 echo ===================================================
 echo.
 echo [i] Manten esta ventana abierta.
@@ -223,26 +232,26 @@ pause
 echo [+] Cerrando sistemas y sincronizando...
 
 :: Cierre graceful primero, luego forzado
-if defined ANYTHINGLLM_PID if not "%ANYTHINGLLM_PID%"=="0" (
-    taskkill /PID %ANYTHINGLLM_PID% /T >nul 2>&1
+if defined ANYTHINGLLM_PID if not "!ANYTHINGLLM_PID!"=="0" (
+    taskkill /PID !ANYTHINGLLM_PID! /T >nul 2>&1
     timeout /t 2 /nobreak >nul
-    taskkill /PID %ANYTHINGLLM_PID% /F /T >nul 2>&1
+    taskkill /PID !ANYTHINGLLM_PID! /F /T >nul 2>&1
 )
 
 if defined OLLAMA_PID (
-    taskkill /PID %OLLAMA_PID% /T >nul 2>&1
+    taskkill /PID !OLLAMA_PID! /T >nul 2>&1
     timeout /t 3 /nobreak >nul
-    taskkill /PID %OLLAMA_PID% /F /T >nul 2>&1
+    taskkill /PID !OLLAMA_PID! /F /T >nul 2>&1
 )
 
 :: Fallback extremo pero SEGURO: solo si el exe esta en NUESTRA ruta USB
-for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -Command "Get-Process ollama -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq '%ESC_OLLAMA_EXE%'} | Select-Object -ExpandProperty Id -First 1"`) do (
-    if not "%%p"=="" taskkill /PID %%p /F /T >nul 2>&1
+for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -Command "Get-Process ollama -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:PX_OLLAMA_EXE} | Select-Object -ExpandProperty Id -First 1"`) do (
+    echo %%p| findstr /r "^[0-9][0-9]*$" >nul && taskkill /PID %%p /F /T >nul 2>&1
 )
 
 :: Sincronizacion forzada de cache de escritura
-set "ESC_DATA_DIR=%DATA_DIR:'=''%"
-powershell -NoProfile -Command "[System.IO.File]::Create('%ESC_DATA_DIR%\sync.tmp').Dispose(); Remove-Item '%ESC_DATA_DIR%\sync.tmp' -ErrorAction SilentlyContinue" >nul 2>&1
+set "PX_DATA_DIR=%DATA_DIR%"
+powershell -NoProfile -Command "$p=Join-Path $env:PX_DATA_DIR 'sync.tmp'; [System.IO.File]::Create($p).Dispose(); Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue" >nul 2>&1
 ipconfig /flushdns >nul
 
 :: Limpiar archivo de sesion

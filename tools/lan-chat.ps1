@@ -21,16 +21,25 @@ param(
 $ErrorActionPreference = "Stop"
 $OllamaUrl = $OllamaUrl.TrimEnd('/')
 
+function Quote-Arg {
+    param([string]$Value)
+    if ($Value -eq "") { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return '"' + $escaped + '"'
+}
+
 # Re-launch in the background and print the child PID (used by the .bat).
 if ($Start) {
     $argList = @(
-        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $PSCommandPath,
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Quote-Arg $PSCommandPath),
         "-Port", "$Port",
-        "-OllamaUrl", $OllamaUrl,
-        "-Model", $Model,
-        "-BindAddress", $BindAddress
+        "-OllamaUrl", (Quote-Arg $OllamaUrl),
+        "-Model", (Quote-Arg $Model),
+        "-BindAddress", (Quote-Arg $BindAddress)
     )
-    if ($LogFile) { $argList += @("-LogFile", $LogFile) }
+    if ($LogFile) { $argList += @("-LogFile", (Quote-Arg $LogFile)) }
     $child = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -WindowStyle Hidden -PassThru
     Write-Output $child.Id
     exit 0
@@ -87,7 +96,7 @@ $ChatHtml = @'
 <header>
   <span class="dot"></span>
   <h1>Pendrive_X</h1>
-  <span class="model" id="model">local</span>
+  <span class="model" id="model">__MODEL_HTML__</span>
 </header>
 <main id="messages">
   <div class="msg bot">Hi! This chat runs on the USB computer. Ask me anything.</div>
@@ -104,7 +113,7 @@ const messages = document.getElementById('messages');
 const input = document.getElementById('input');
 const send = document.getElementById('send');
 const modelLabel = document.getElementById('model');
-let model = "__MODEL__";
+let model = __MODEL_JS__;
 let busy = false;
 
 fetch('/api/models').then(r => r.json()).then(data => {
@@ -165,11 +174,22 @@ async function submit() {
 # -----------------------------------------------------------------
 # HTTP helpers
 # -----------------------------------------------------------------
+$script:MaxBodyBytes = 1048576
+
+function ConvertTo-JsString {
+    param([string]$Value)
+    if ($null -eq $Value) { $Value = "" }
+    $json = ConvertTo-Json -InputObject $Value -Compress
+    $json = $json.Replace('<', '\u003c').Replace('>', '\u003e').Replace('&', '\u0026')
+    $json = $json.Replace([string][char]0x2028, '\u2028').Replace([string][char]0x2029, '\u2029')
+    return $json
+}
+
 function Read-HttpRequest {
     param([System.Net.Sockets.NetworkStream]$Stream)
     $reader = New-Object System.IO.StreamReader($Stream, [System.Text.Encoding]::UTF8, $false, 1024, $true)
     $requestLine = $reader.ReadLine()
-    if ([string]::IsNullOrWhiteSpace($requestLine)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($requestLine) -or $requestLine.Length -gt 8192) { return $null }
 
     $parts = $requestLine -split ' '
     if ($parts.Count -lt 2) { return $null }
@@ -177,9 +197,12 @@ function Read-HttpRequest {
     $path = $parts[1].Split('?')[0]
 
     $headers = @{}
+    $headerCount = 0
     while ($true) {
         $line = $reader.ReadLine()
         if ($null -eq $line -or $line -eq "") { break }
+        $headerCount++
+        if ($headerCount -gt 100 -or $line.Length -gt 8192) { return $null }
         $idx = $line.IndexOf(':')
         if ($idx -gt 0) {
             $headers[$line.Substring(0, $idx).Trim().ToLowerInvariant()] = $line.Substring($idx + 1).Trim()
@@ -188,8 +211,13 @@ function Read-HttpRequest {
 
     $body = ""
     $length = 0
-    if ($headers.ContainsKey("content-length")) { [void][int]::TryParse($headers["content-length"], [ref]$length) }
-    if ($length -gt 0) {
+    $tooLarge = $false
+    if ($headers.ContainsKey("content-length")) {
+        if (-not [int]::TryParse($headers["content-length"], [ref]$length)) { $length = 0 }
+    }
+    if ($length -lt 0 -or $length -gt $script:MaxBodyBytes) {
+        $tooLarge = $true
+    } elseif ($length -gt 0) {
         $buffer = New-Object char[] $length
         $read = 0
         while ($read -lt $length) {
@@ -200,7 +228,7 @@ function Read-HttpRequest {
         if ($read -gt 0) { $body = -join $buffer[0..($read - 1)] }
     }
 
-    return @{ Method = $method; Path = $path; Body = $body }
+    return @{ Method = $method; Path = $path; Body = $body; TooLarge = $tooLarge }
 }
 
 function Send-HttpResponse {
@@ -210,13 +238,17 @@ function Send-HttpResponse {
         [string]$ContentType = "application/json; charset=utf-8",
         [string]$Body = ""
     )
-    $reason = @{ 200 = "OK"; 400 = "Bad Request"; 404 = "Not Found"; 405 = "Method Not Allowed"; 500 = "Internal Server Error" }
+    $reason = @{ 200 = "OK"; 400 = "Bad Request"; 404 = "Not Found"; 405 = "Method Not Allowed"; 413 = "Payload Too Large"; 500 = "Internal Server Error"; 502 = "Bad Gateway" }
     $reasonText = if ($reason.ContainsKey($Status)) { $reason[$Status] } else { "OK" }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
     $header = "HTTP/1.1 $Status $reasonText`r`n" +
               "Content-Type: $ContentType`r`n" +
               "Content-Length: $($bytes.Length)`r`n" +
               "Cache-Control: no-store`r`n" +
+              "X-Content-Type-Options: nosniff`r`n" +
+              "X-Frame-Options: DENY`r`n" +
+              "Referrer-Policy: no-referrer`r`n" +
+              "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`r`n" +
               "Connection: close`r`n`r`n"
     $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
     $Stream.Write($headerBytes, 0, $headerBytes.Length)
@@ -251,7 +283,16 @@ try {
             if (-not $request) { continue }
 
             switch ($request.Path) {
-                "/" { Send-HttpResponse -Stream $stream -ContentType "text/html; charset=utf-8" -Body ($ChatHtml -replace '__MODEL__', $Model) }
+                "/" {
+                    $safeHtml = [System.Net.WebUtility]::HtmlEncode($Model)
+                    $safeJs = ConvertTo-JsString $Model
+                    $page = [regex]::Replace($ChatHtml, '__MODEL_(HTML|JS)__', {
+                        param($match)
+                        if ($match.Groups[1].Value -eq "HTML") { return $safeHtml }
+                        return $safeJs
+                    })
+                    Send-HttpResponse -Stream $stream -ContentType "text/html; charset=utf-8" -Body $page
+                }
                 "/health" { Send-HttpResponse -Stream $stream -Body '{"status":"ok"}' }
                 "/api/models" {
                     try {
@@ -262,17 +303,26 @@ try {
                     }
                 }
                 "/api/chat" {
-                    if ($request.Method -ne "POST") {
+                    if ($request.TooLarge) {
+                        Send-HttpResponse -Stream $stream -Status 413 -Body '{"error":"request body too large"}'
+                    } elseif ($request.Method -ne "POST") {
                         Send-HttpResponse -Stream $stream -Status 405 -Body '{"error":"POST required"}'
                     } else {
-                        try {
-                            $payload = $request.Body | ConvertFrom-Json
-                            if (-not $payload.model -and $Model) { $payload | Add-Member -NotePropertyName model -NotePropertyValue $Model -Force }
-                            $json = $payload | ConvertTo-Json -Depth 20 -Compress
-                            $reply = Invoke-Ollama -Path "/api/chat" -Method "POST" -Body $json
-                            Send-HttpResponse -Stream $stream -Body ($reply | ConvertTo-Json -Depth 20 -Compress)
-                        } catch {
-                            Send-HttpResponse -Stream $stream -Status 500 -Body ('{"error":"' + ($_.Exception.Message -replace '"', "'") + '"}')
+                        $payload = $null
+                        try { $payload = $request.Body | ConvertFrom-Json -ErrorAction Stop } catch { }
+                        if ($null -eq $payload -or $payload -isnot [System.Management.Automation.PSCustomObject]) {
+                            Send-HttpResponse -Stream $stream -Status 400 -Body '{"error":"invalid JSON body"}'
+                        } else {
+                            try {
+                                if (-not $payload.model -and $Model) { $payload | Add-Member -NotePropertyName model -NotePropertyValue $Model -Force }
+                                $json = $payload | ConvertTo-Json -Depth 20 -Compress
+                                $reply = Invoke-Ollama -Path "/api/chat" -Method "POST" -Body $json
+                                Send-HttpResponse -Stream $stream -Body ($reply | ConvertTo-Json -Depth 20 -Compress)
+                            } catch {
+                                $errBody = @{ error = "chat request failed" } | ConvertTo-Json -Compress
+                                Send-HttpResponse -Stream $stream -Status 502 -Body $errBody
+                                Write-Log "Upstream chat error: $_"
+                            }
                         }
                     }
                 }

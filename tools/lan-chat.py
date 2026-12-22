@@ -11,11 +11,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import sys
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from string import Template
+
+MAX_BODY_BYTES = 1024 * 1024
 
 CHAT_HTML = """<!doctype html>
 <html lang="en">
@@ -54,7 +58,7 @@ CHAT_HTML = """<!doctype html>
 <header>
   <span class="dot"></span>
   <h1>Pendrive_X</h1>
-  <span class="model" id="model">__MODEL__</span>
+  <span class="model" id="model">${MODEL_HTML}</span>
 </header>
 <main id="messages">
   <div class="msg bot">Hi! This chat runs on the USB computer. Ask me anything.</div>
@@ -71,7 +75,7 @@ const messages = document.getElementById('messages');
 const input = document.getElementById('input');
 const send = document.getElementById('send');
 const modelLabel = document.getElementById('model');
-let model = "__MODEL__";
+let model = ${MODEL_JS};
 let busy = false;
 
 fetch('/api/models').then(r => r.json()).then(data => {
@@ -141,9 +145,32 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'",
+        )
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
+
+    @staticmethod
+    def _render_model(value: str) -> tuple[str, str]:
+        """Return HTML-escaped and JS-literal-safe copies of the model name."""
+        html_value = html.escape(value or "", quote=True)
+        js_value = (
+            json.dumps(value or "")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+        return html_value, js_value
 
     def _json(self, status: int, payload) -> None:
         self._send(status, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8")
@@ -159,8 +186,9 @@ class ChatHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/":
-            html = CHAT_HTML.replace("__MODEL__", self.default_model)
-            self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+            model_html, model_js = self._render_model(self.default_model)
+            page = Template(CHAT_HTML).safe_substitute(MODEL_HTML=model_html, MODEL_JS=model_js)
+            self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/health":
             self._json(200, {"status": "ok"})
         elif path == "/api/models":
@@ -177,17 +205,40 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            raw_length = self.headers.get("Content-Length")
+            try:
+                length = int(raw_length) if raw_length is not None else 0
+            except ValueError:
+                self._json(400, {"error": "invalid Content-Length"})
+                return
+            if length < 0 or length > MAX_BODY_BYTES:
+                self._json(413, {"error": "request body too large"})
+                return
             raw = self.rfile.read(length) if length else b"{}"
-            payload = json.loads(raw.decode("utf-8"))
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            if not isinstance(payload, dict):
+                self._json(400, {"error": "JSON object required"})
+                return
+            if "model" in payload and payload["model"] is not None and not isinstance(payload["model"], str):
+                self._json(400, {"error": "model must be a string"})
+                return
+            if "messages" in payload and not isinstance(payload["messages"], list):
+                self._json(400, {"error": "messages must be a list"})
+                return
             if not payload.get("model") and self.default_model:
                 payload["model"] = self.default_model
             payload["stream"] = False
             self._json(200, self._upstream("/api/chat", json.dumps(payload).encode("utf-8")))
-        except urllib.error.URLError as exc:
-            self._json(500, {"error": "Ollama is not reachable: %s" % exc})
-        except Exception as exc:  # noqa: BLE001 - return error to the phone
-            self._json(500, {"error": str(exc)})
+        except urllib.error.HTTPError as exc:
+            self._json(502, {"error": "Ollama returned HTTP %s" % exc.code})
+        except urllib.error.URLError:
+            self._json(502, {"error": "Ollama is not reachable"})
+        except Exception:  # noqa: BLE001 - return a generic error to the phone
+            self._json(500, {"error": "chat request failed"})
 
 
 def main(argv: list[str] | None = None) -> int:

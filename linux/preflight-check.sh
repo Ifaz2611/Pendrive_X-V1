@@ -260,12 +260,28 @@ choose_from_all_removable_devices() {
   local line
   local NAME SIZE TRAN MODEL
   local i choice dev size tran model mnt part
+  local rest key val match
+  local pair_re='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)="(([^"\\]|\\.)*)"'
 
   USB_CHOICES=()
 
   while IFS= read -r line; do
-    unset NAME SIZE TRAN MODEL
-    eval "$line"
+    NAME=""; SIZE=""; TRAN=""; MODEL=""
+    # Parse lsblk -P KEY="value" pairs without eval: device model strings
+    # come from the USB hardware and must never be executed as shell code.
+    rest="$line"
+    while [[ "$rest" =~ $pair_re ]]; do
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]}"
+      match="${BASH_REMATCH[0]}"
+      rest="${rest:${#match}}"
+      case "$key" in
+        NAME) NAME="$val" ;;
+        SIZE) SIZE="$val" ;;
+        TRAN) TRAN="$val" ;;
+        MODEL) MODEL="$val" ;;
+      esac
+    done
 
     [[ -n "${NAME:-}" ]] || continue
     device_visible "$NAME" || continue

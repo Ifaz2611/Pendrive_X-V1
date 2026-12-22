@@ -357,7 +357,7 @@ verify_sha256() {
     [[ -z "$expected" ]] && return 0
     local actual
     actual=$(sha256sum "$file" 2>/dev/null | awk '{print $1}' || echo "")
-    [[ "$actual" == "$expected" ]] || return 1
+    [[ "${actual,,}" == "${expected,,}" ]] || return 1
 }
 
 is_port_free() {
@@ -371,9 +371,25 @@ is_port_free() {
     fi
 }
 
+safe_tar_extract() {
+    # Extract a tarball only if every member stays inside the destination.
+    local archive="$1" dest="$2"
+    local listing
+    listing=$(tar -tf "$archive" 2>/dev/null) || return 1
+    while IFS= read -r entry; do
+        [[ -z "$entry" ]] && continue
+        if [[ "$entry" == /* || "$entry" == .. || "$entry" == ../* || "$entry" == */../* || "$entry" == */.. || "$entry" == *\\* ]]; then
+            echo -e "${RED}      Refusing unsafe archive entry: ${entry}${NC}"
+            return 1
+        fi
+    done <<< "$listing"
+    tar -xf "$archive" -C "$dest"
+}
+
 download_file() {
-    # Download with resume support (curl -C -) and weak ETag handling
-    local url="$1" dest="$2"
+    # Download with resume support (curl -C -) and weak ETag handling.
+    # Optional 3rd arg: expected SHA-256 (if set and mismatched, download fails).
+    local url="$1" dest="$2" expected_sha="${3:-}"
     local tmp="${dest}.part"
 
     # If .part exists, try resume; else start fresh
@@ -383,6 +399,11 @@ download_file() {
     fi
     # --fail treats HTTP >=400 as error; -L follows redirects
     if curl -fL --progress-bar --retry 2 --retry-delay 5 $resume_flag -o "$tmp" "$url"; then
+        if [[ -n "$expected_sha" ]] && ! verify_sha256 "$tmp" "$expected_sha"; then
+            echo -e "${RED}      SHA-256 verification failed for $url - deleting download.${NC}"
+            rm -f "$tmp"
+            return 1
+        fi
         mv "$tmp" "$dest"
         return 0
     fi
@@ -912,9 +933,20 @@ if $HAS_CUSTOM; then
         fi
     fi
 
+    # Only allow HTTP(S) downloads (blocks file://, ftp:// and local reads).
+    if [[ -n "$CUSTOM_URL" && "$CUSTOM_URL" != http://* && "$CUSTOM_URL" != https://* ]]; then
+        echo -e "${RED}  ERROR: Custom URL must start with https:// or http:// - skipping custom model.${NC}"
+        CUSTOM_URL=""
+    fi
+
     if [[ -n "$CUSTOM_URL" ]]; then
-        CUSTOM_FILE="${CUSTOM_URL##*/}"
+        CUSTOM_FILE="${CUSTOM_URL%%\#*}"
         CUSTOM_FILE="${CUSTOM_FILE%%\?*}"
+        CUSTOM_FILE="${CUSTOM_FILE##*/}"
+        # Keep only a safe basename; never allow path separators or "..".
+        CUSTOM_FILE="${CUSTOM_FILE//[^A-Za-z0-9._-]/_}"
+        CUSTOM_FILE="${CUSTOM_FILE#.}"
+        [[ -z "$CUSTOM_FILE" || "$CUSTOM_FILE" == "." || "$CUSTOM_FILE" == ".." ]] && CUSTOM_FILE="custom.gguf"
         [[ "$CUSTOM_FILE" != *.gguf ]] && CUSTOM_FILE="${CUSTOM_FILE}.gguf"
 
         if [[ -n "$CLI_CUSTOM_NAME" ]]; then
@@ -925,10 +957,17 @@ if $HAS_CUSTOM; then
         [[ -z "${CUSTOM_LOCAL// /}" ]] && CUSTOM_LOCAL="custom-local"
         CUSTOM_LOCAL="${CUSTOM_LOCAL,,}"
         CUSTOM_LOCAL="${CUSTOM_LOCAL// /-}"
+        CUSTOM_LOCAL="${CUSTOM_LOCAL//[^a-z0-9._-]/}"
+        CUSTOM_LOCAL="${CUSTOM_LOCAL#.}"
+        CUSTOM_LOCAL="${CUSTOM_LOCAL//../.}"
+        [[ -z "$CUSTOM_LOCAL" ]] && CUSTOM_LOCAL="custom-local"
         [[ "$CUSTOM_LOCAL" != *-local ]] && CUSTOM_LOCAL="${CUSTOM_LOCAL}-local"
 
         read -rp "  System prompt (press Enter for default): " CUSTOM_PROMPT
         [[ -z "${CUSTOM_PROMPT// /}" ]] && CUSTOM_PROMPT="You are a helpful AI assistant."
+        CUSTOM_PROMPT="${CUSTOM_PROMPT//$'\r'/ }"
+        CUSTOM_PROMPT="${CUSTOM_PROMPT//$'\n'/ }"
+        CUSTOM_PROMPT="${CUSTOM_PROMPT//\"\"\"/''}"
 
         dest=${#SEL_NUMS[@]}
         SEL_NUMS[$dest]=99
@@ -1167,7 +1206,10 @@ for (( i=0; i<SEL_COUNT; i++ )); do
             echo "PARAMETER temperature 0.7"
             echo "PARAMETER top_p 0.9"
             if [[ -n "${SEL_PROMPTS[$i]}" ]]; then
-                echo "SYSTEM \"\"\"${SEL_PROMPTS[$i]}\"\"\""
+                prompt_safe="${SEL_PROMPTS[$i]//$'\r'/ }"
+                prompt_safe="${prompt_safe//$'\n'/ }"
+                prompt_safe="${prompt_safe//\"\"\"/''}"
+                echo "SYSTEM \"\"\"${prompt_safe}\"\"\""
             fi
         fi
     } > "$mf_path"
@@ -1185,7 +1227,10 @@ done
         echo "PARAMETER temperature 0.7"
         echo "PARAMETER top_p 0.9"
         if [[ -n "${SEL_PROMPTS[0]}" ]]; then
-            echo "SYSTEM \"\"\"${SEL_PROMPTS[0]}\"\"\""
+            prompt_safe="${SEL_PROMPTS[0]//$'\r'/ }"
+            prompt_safe="${prompt_safe//$'\n'/ }"
+            prompt_safe="${prompt_safe//\"\"\"/''}"
+            echo "SYSTEM \"\"\"${prompt_safe}\"\"\""
         fi
     fi
 } > "$USB_DIR/models/Modelfile"
@@ -1217,22 +1262,26 @@ fi
 if [[ -x "$OLLAMA_BIN" ]]; then
     echo -e "${GREEN}      Ollama already installed! Skipping...${NC}"
 else
-    download_file "$OLLAMA_URL" "$OLLAMA_FILE" || true
+    download_file "$OLLAMA_URL" "$OLLAMA_FILE" "${OLLAMA_LINUX_SHA256:-}" || true
 
     if [[ -f "$OLLAMA_FILE" ]]; then
         echo -e "${YELLOW}      Extracting Ollama... This can take 5-10 minutes on a USB drive.${NC}"
 
         if [[ "$OLLAMA_FILE" == *.tgz || "$OLLAMA_FILE" == *.tar.gz ]]; then
-            tar -xzf "$OLLAMA_FILE" -C "$USB_DIR/ollama"
+            safe_tar_extract "$OLLAMA_FILE" "$USB_DIR/ollama"
         elif [[ "$OLLAMA_FILE" == *.tar.zst ]]; then
             if command -v zstd &>/dev/null && zstd -d "$OLLAMA_FILE" -o "${OLLAMA_FILE%.zst}" 2>/dev/null; then
-                tar -xf "${OLLAMA_FILE%.zst}" -C "$USB_DIR/ollama"
+                safe_tar_extract "${OLLAMA_FILE%.zst}" "$USB_DIR/ollama"
                 rm -f "${OLLAMA_FILE%.zst}"
             else
-                tar -I zstd -xf "$OLLAMA_FILE" -C "$USB_DIR/ollama" 2>/dev/null || tar -xf "$OLLAMA_FILE" -C "$USB_DIR/ollama"
+                if ! { tar -I zstd -tf "$OLLAMA_FILE" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; }; then
+                    tar -I zstd -xf "$OLLAMA_FILE" -C "$USB_DIR/ollama" 2>/dev/null || true
+                else
+                    echo -e "${RED}      Refusing unsafe archive entries in Ollama download.${NC}"
+                fi
             fi
         else
-            tar -xf "$OLLAMA_FILE" -C "$USB_DIR/ollama"
+            safe_tar_extract "$OLLAMA_FILE" "$USB_DIR/ollama"
         fi
 
         # Discover binary from known extraction paths
@@ -1285,7 +1334,10 @@ if file_is_valid "$ANYTHINGLLM_APPIMAGE" 50000000; then
     echo -e "${GREEN}      Found existing AppImage (${SIZE_MB}MB). Skipping download...${NC}"
 else
     echo -e "${MAGENTA}      Downloading AnythingLLM AppImage...${NC}"
-    download_file "$ANYTHINGLLM_URL" "$ANYTHINGLLM_APPIMAGE" || true
+    if [[ -z "${ANYTHINGLLM_LINUX_SHA256:-}" ]]; then
+        echo -e "${YELLOW}      Note: set ANYTHINGLLM_LINUX_SHA256 in versions.env to verify this download.${NC}"
+    fi
+    download_file "$ANYTHINGLLM_URL" "$ANYTHINGLLM_APPIMAGE" "${ANYTHINGLLM_LINUX_SHA256:-}" || true
 
     if file_is_valid "$ANYTHINGLLM_APPIMAGE" 50000000; then
         chmod +x "$ANYTHINGLLM_APPIMAGE"
@@ -1363,7 +1415,7 @@ else
             continue
         fi
 
-        if echo "$EXISTING_MODELS" | grep -q "$LOCAL"; then
+        if echo "$EXISTING_MODELS" | grep -Fq -- "$LOCAL"; then
             echo -e "${GREEN}      ${SEL_NAMES[$i]} already imported! Skipping...${NC}"
         else
             echo -e "${YELLOW}      Importing ${SEL_NAMES[$i]}...${NC}"
@@ -1406,6 +1458,10 @@ for (( i=0; i<SEL_COUNT; i++ )); do
 done
 [[ -z "$FIRST_LOCAL" ]] && FIRST_LOCAL="${SEL_LOCALS[0]:-nemomix-local}"
 [[ -z "$FIRST_EMBED" ]] && FIRST_EMBED="${CLI_EMBED_MODEL:-nomic-embed-local}"
+FIRST_LOCAL="${FIRST_LOCAL//$'\r'/}"
+FIRST_LOCAL="${FIRST_LOCAL//$'\n'/}"
+FIRST_EMBED="${FIRST_EMBED//$'\r'/}"
+FIRST_EMBED="${FIRST_EMBED//$'\n'/}"
 
 CFG_PORT="11434"
 if [[ "$ACTIVE_ENGINE" == "llamacpp" ]]; then

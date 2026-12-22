@@ -239,6 +239,3 @@ Full table in [`GET-STARTED.md`](GET-STARTED.md#troubleshooting).
 
 Apache 2.0 — see [LICENSE](LICENSE).
 
-```
-Copyright ©️ All Right Reserved @Ifaz Md Zahin
-```

@@ -123,6 +123,14 @@ px_resolve_model() {
         local_name=$(head -n 1 "$models_dir/installed-models.txt" 2>/dev/null | cut -d '|' -f 1 | tr -d '\r\n ')
     fi
 
+    # Model aliases are basenames only: strip path separators and "..".
+    local_name="${local_name//[^A-Za-z0-9._-]/}"
+    while [[ "$local_name" == *..* ]]; do local_name="${local_name//../.}"; done
+    local_name="${local_name#.}"
+    requested="${requested//[^A-Za-z0-9._-]/}"
+    while [[ "$requested" == *..* ]]; do requested="${requested//../.}"; done
+    requested="${requested#.}"
+
     # Normalise a short name (qwen -> qwen-local) when possible.
     if [[ -n "$local_name" && ! -f "$models_dir/Modelfile-$local_name" && -f "$models_dir/Modelfile-$local_name-local" ]]; then
         local_name="$local_name-local"
@@ -130,10 +138,14 @@ px_resolve_model() {
 
     if [[ -n "$local_name" && -f "$models_dir/Modelfile-$local_name" ]]; then
         file=$(awk 'tolower($1)=="from" { gsub(/^\.\//,"",$2); print $2; exit }' "$models_dir/Modelfile-$local_name" 2>/dev/null | tr -d '\r')
+        case "$file" in
+            ""|/*|*/*|*\\*|..|../*|*/..) file="" ;;
+        esac
+        [[ "$file" == *..* ]] && file=""
     fi
 
     # Fallback 1: requested value is already a filename.
-    if [[ -z "$file" && -f "$models_dir/${requested}" ]]; then
+    if [[ -z "$file" && -n "$requested" && "$requested" != *..* && -f "$models_dir/${requested}" ]]; then
         file="$requested"
     fi
 
@@ -162,12 +174,61 @@ px_resolve_model() {
     if [[ -n "$local_name" && -f "$models_dir/Modelfile-$local_name" ]]; then
         local mm_cand
         mm_cand=$(awk 'tolower($1)=="from" { gsub(/^\.\//,"",$2); if ($2 ~ /mmproj/) { print $2; exit } }' "$models_dir/Modelfile-$local_name" 2>/dev/null | tr -d '\r')
+        case "$mm_cand" in
+            ""|/*|*/*|*\\*|..|../*|*/..) mm_cand="" ;;
+        esac
+        [[ "$mm_cand" == *..* ]] && mm_cand=""
         if [[ -n "$mm_cand" && -f "$models_dir/$mm_cand" ]]; then
             PX_MMPROJ_FILE="$mm_cand"
             PX_MMPROJ_PATH="$models_dir/$mm_cand"
         fi
     fi
     export PX_MODEL_LOCAL PX_MODEL_FILE PX_MODEL_PATH PX_MODEL_GB PX_MMPROJ_FILE PX_MMPROJ_PATH
+}
+
+# ── Safe llama.cpp extra args ────────────────────────────────────
+# Splits LLAMACPP_EXTRA_ARGS on whitespace into PX_EXTRA_ARGS without
+# globbing or eval. Callers expand as:
+#   ${PX_EXTRA_ARGS[@]+"${PX_EXTRA_ARGS[@]}"}
+px_split_extra_args() {
+    PX_EXTRA_ARGS=()
+    [[ -n "${LLAMACPP_EXTRA_ARGS:-}" ]] || return 0
+    local had_noglob=0
+    case "$-" in *f*) had_noglob=1 ;; esac
+    set -f
+    IFS=$' \t\r\n' read -r -a PX_EXTRA_ARGS <<< "$LLAMACPP_EXTRA_ARGS" || true
+    [[ $had_noglob -eq 0 ]] && set +f
+    return 0
+}
+
+# ── Download / archive helpers ───────────────────────────────────
+px_verify_sha256() {
+    local file="$1" expected="${2:-}"
+    [[ -z "$expected" ]] && return 0
+    local actual=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$file" 2>/dev/null | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 "$file" 2>/dev/null | awk '{print $1}')
+    fi
+    actual=$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')
+    expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+    [[ -n "$actual" && "$actual" == "$expected" ]]
+}
+
+px_safe_unzip() {
+    local archive="$1" dest="$2" listing entry
+    listing=$(unzip -Z1 "$archive" 2>/dev/null) || return 1
+    while IFS= read -r entry; do
+        [[ -z "$entry" ]] && continue
+        case "$entry" in
+            /*|..|../*|*/../*|*/..)
+                echo -e "${RED}Refusing unsafe archive entry: ${entry}${NC}" >&2
+                return 1
+                ;;
+        esac
+    done <<< "$listing"
+    unzip -q -o "$archive" -d "$dest"
 }
 
 # ── Port helpers ─────────────────────────────────────────────────
@@ -213,7 +274,7 @@ px_config_anythingllm() {
     if [[ -f "$env_file" ]]; then
         local existing
         existing=$(grep -E '^(OLLAMA_MODEL_TOKEN_LIMIT|GENERIC_OPEN_AI_MODEL_TOKEN_LIMIT)=' "$env_file" 2>/dev/null | head -n 1 | cut -d '=' -f 2 | tr -d '[:space:]\r' || true)
-        [[ "$existing" =~ ^[0-9]+$ ]] && token="$existing"
+        [[ "$existing" =~ ^[0-9]+$ ]] && (( existing > 0 && existing <= 1000000 )) && token="$existing"
     fi
 
     # Resolve embedding model preference for local RAG
@@ -231,6 +292,15 @@ px_config_anythingllm() {
         fi
     fi
     [[ -z "$emb_model" ]] && emb_model="${EMBEDDING_MODEL:-nomic-embed-local}"
+
+    # Never allow CR/LF in dotenv values (prevents injecting extra keys).
+    model="${model//$'\r'/}"
+    model="${model//$'\n'/}"
+    emb_model="${emb_model//$'\r'/}"
+    emb_model="${emb_model//$'\n'/}"
+    [[ "$port" =~ ^[0-9]+$ ]] || port=11434
+    local lan_port="${LAN_CHAT_PORT:-8090}"
+    [[ "$lan_port" =~ ^[0-9]+$ ]] || lan_port=8090
 
     local tmp="${env_file}.tmp"
     if [[ -f "$env_file" ]]; then
@@ -263,7 +333,7 @@ px_config_anythingllm() {
         # LAN mode: desktop builds ignore these, but server builds honour them.
         if [[ "${SERVER_MODE:-0}" == "1" ]]; then
             echo "HOST=0.0.0.0"
-            echo "SERVER_PORT=${LAN_CHAT_PORT:-8090}"
+            echo "SERVER_PORT=${lan_port}"
         fi
     } >> "$tmp"
 
@@ -332,9 +402,12 @@ px_print_lan_info() {
 px_kill_by_path() {
     local needle="$1"
     command -v pgrep >/dev/null 2>&1 || return 0
-    local pids
+    local pids pid
     pids=$(pgrep -f "$needle" 2>/dev/null || true)
     if [[ -n "$pids" ]]; then
-        echo "$pids" | xargs kill -9 2>/dev/null || true
+        for pid in $pids; do
+            [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
+            kill -9 "$pid" 2>/dev/null || true
+        done
     fi
 }

@@ -30,6 +30,7 @@ source "$USB_DIR/tools/common.sh" 2>/dev/null || {
 }
 
 px_load_config "$USB_DIR"
+px_split_extra_args
 
 # ── CLI flags
 ENGINE_OVERRIDE=""
@@ -147,11 +148,20 @@ else
         echo -e "${YELLOW}[FIRST RUN]${NC} Downloading the AI Engine for macOS..."
         echo -e "${DGRAY}→ Fetching from official Ollama release channel...${NC}"
         mkdir -p "$MAC_OLLAMA_DIR"
-        curl -fL --progress-bar --retry 2 --retry-delay 5 \
+        if ! curl -fL --progress-bar --retry 2 --retry-delay 5 \
             "$OLLAMA_MAC_URL_EFFECTIVE" \
-            -o "$MAC_OLLAMA_DIR/ollama-darwin.zip" || true
+            -o "$MAC_OLLAMA_DIR/ollama-darwin.zip"; then
+            echo -e "${RED}[ERROR]${NC} Ollama download failed."
+            rm -f "$MAC_OLLAMA_DIR/ollama-darwin.zip"
+            exit 1
+        fi
+        if [[ -n "${OLLAMA_MAC_SHA256:-}" ]] && ! px_verify_sha256 "$MAC_OLLAMA_DIR/ollama-darwin.zip" "$OLLAMA_MAC_SHA256"; then
+            echo -e "${RED}[ERROR]${NC} Ollama SHA-256 verification failed."
+            rm -f "$MAC_OLLAMA_DIR/ollama-darwin.zip"
+            exit 1
+        fi
         echo -e "${DGRAY}→ Extracting engine binaries...${NC}"
-        unzip -o -q "$MAC_OLLAMA_DIR/ollama-darwin.zip" -d "$MAC_OLLAMA_DIR/" 2>/dev/null || true
+        px_safe_unzip "$MAC_OLLAMA_DIR/ollama-darwin.zip" "$MAC_OLLAMA_DIR/" || true
         rm -f "$MAC_OLLAMA_DIR/ollama-darwin.zip"
         if [[ -f "$MAC_OLLAMA_DIR/Ollama.app/Contents/MacOS/Ollama" ]]; then
             chmod +x "$MAC_OLLAMA_DIR/Ollama.app/Contents/MacOS/Ollama"
@@ -185,9 +195,18 @@ if [ ! -d "$USB_DIR/anythingllm_mac/AnythingLLM.app" ]; then
         DEFAULT_DMG_URL="https://cdn.anythingllm.com/latest/AnythingLLMDesktop.dmg"
     fi
     ANYTHINGLLM_MAC_URL_EFFECTIVE="${ANYTHINGLLM_MAC_URL:-$DEFAULT_DMG_URL}"
-    curl -fL --progress-bar --retry 2 --retry-delay 5 \
+    if ! curl -fL --progress-bar --retry 2 --retry-delay 5 \
         "$ANYTHINGLLM_MAC_URL_EFFECTIVE" \
-        -o "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg" || true
+        -o "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg"; then
+        echo -e "${RED}[ERROR]${NC} AnythingLLM download failed."
+        rm -f "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg"
+        exit 1
+    fi
+    if [[ -n "${ANYTHINGLLM_MAC_SHA256:-}" ]] && ! px_verify_sha256 "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg" "$ANYTHINGLLM_MAC_SHA256"; then
+        echo -e "${RED}[ERROR]${NC} AnythingLLM SHA-256 verification failed."
+        rm -f "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg"
+        exit 1
+    fi
 
     MOUNT_OUTPUT=$(hdiutil attach -nobrowse "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg" 2>&1 || true)
     DEV_NODE=$(printf '%s\n' "$MOUNT_OUTPUT" | grep -o '/dev/disk[0-9][^[:space:]]*' | head -1)
@@ -276,7 +295,6 @@ if [[ "$INFERENCE_ENGINE" == "llamacpp" ]]; then
         MMPROJ_ARG=(--mmproj "$PX_MMPROJ_PATH")
         echo -e "${DGRAY}  Vision projector: ${PX_MMPROJ_FILE}${NC}"
     fi
-    # shellcheck disable=SC2086
     "$LLAMA_SERVER" \
         -m "$PX_MODEL_PATH" \
         "${MMPROJ_ARG[@]}" \
@@ -286,7 +304,7 @@ if [[ "$INFERENCE_ENGINE" == "llamacpp" ]]; then
         -c "$PENDRIVE_CTX" \
         -t "$PENDRIVE_THREADS" \
         --alias "$PX_MODEL_LOCAL" \
-        ${LLAMACPP_EXTRA_ARGS:-} >/dev/null 2>&1 &
+        ${PX_EXTRA_ARGS[@]+"${PX_EXTRA_ARGS[@]}"} >/dev/null 2>&1 &
     LLAMA_PID=$!
     renice -n -1 -p "$LLAMA_PID" 2>/dev/null || true
     HEALTH_URL="http://127.0.0.1:${ENGINE_PORT}/health"

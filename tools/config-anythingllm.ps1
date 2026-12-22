@@ -10,15 +10,27 @@ param(
     [string]$UsbRoot = "",
     [Parameter(Mandatory = $true)][ValidateSet("ollama", "llamacpp")][string]$Engine,
     [Parameter(Mandatory = $true)][int]$Port,
-    [string]$Model = "local",
+    [string]$Model = "",
     [string]$EmbeddingModel = "",
     [switch]$ServerMode,
     [int]$LanPort = 8090
 )
 
 $ErrorActionPreference = "Continue"
+if (-not $UsbRoot -and $env:PX_USB_ROOT) { $UsbRoot = $env:PX_USB_ROOT }
+if (-not $Model -and $env:PX_MODEL_ALIAS) { $Model = $env:PX_MODEL_ALIAS }
+if (-not $EmbeddingModel -and $env:PX_EMBEDDING_MODEL) { $EmbeddingModel = $env:PX_EMBEDDING_MODEL }
+if (-not $ServerMode -and $env:PX_SERVER_MODE -eq "1") { $ServerMode = $true }
+if (-not $Model) { $Model = "local" }
 if (-not $UsbRoot) { $UsbRoot = Split-Path -Parent $PSScriptRoot }
 $UsbRoot = (Resolve-Path -LiteralPath $UsbRoot).Path.TrimEnd('\')
+
+function ConvertTo-EnvValue {
+    param([string]$Value)
+    if ($null -eq $Value) { return "" }
+    # Strip CR/LF/NUL so a model name can never inject extra dotenv keys.
+    return ($Value -replace '[\r\n\u0000]', '').Trim()
+}
 
 $storage = Join-Path $UsbRoot "anythingllm_data\storage"
 $envFile = Join-Path $storage ".env"
@@ -32,7 +44,10 @@ if (Test-Path -LiteralPath $envFile) {
 $token = 4096
 foreach ($line in $existing) {
     if ($line -match '^(?:OLLAMA_MODEL_TOKEN_LIMIT|GENERIC_OPEN_AI_MODEL_TOKEN_LIMIT)=(\d+)\s*$') {
-        $token = [int]$Matches[1]
+        try {
+            $parsedToken = [int]$Matches[1]
+            if ($parsedToken -gt 0 -and $parsedToken -le 1000000) { $token = $parsedToken }
+        } catch { }
         break
     }
 }
@@ -62,6 +77,10 @@ if (-not $embPref) {
         }
     }
 }
+if (-not $embPref) { $embPref = "nomic-embed-local" }
+$Model = (ConvertTo-EnvValue $Model) -replace '[^A-Za-z0-9._:/-]', ''
+if (-not $Model) { $Model = "local" }
+$embPref = (ConvertTo-EnvValue $embPref) -replace '[^A-Za-z0-9._:/-]', ''
 if (-not $embPref) { $embPref = "nomic-embed-local" }
 
 $managed = '^(LLM_PROVIDER|OLLAMA_BASE_PATH|OLLAMA_MODEL_PREF|OLLAMA_MODEL_TOKEN_LIMIT|GENERIC_OPEN_AI_BASE_PATH|GENERIC_OPEN_AI_MODEL_PREF|GENERIC_OPEN_AI_MODEL_TOKEN_LIMIT|GENERIC_OPEN_AI_MAX_TOKENS|GENERIC_OPEN_AI_API_KEY|EMBEDDING_ENGINE|EMBEDDING_BASE_PATH|EMBEDDING_MODEL_PREF|EMBEDDING_MODEL_MAX_CHUNK_LENGTH|VECTOR_DB|HOST|SERVER_PORT)='

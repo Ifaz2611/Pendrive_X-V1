@@ -36,88 +36,88 @@ set "OPT_HEADLESS="
 if "%~1"=="" goto args_done
 set "ARG=%~1"
 
-if /I "%ARG%"=="--server" (
+if /I "!ARG!"=="--server" (
     set "OPT_SERVER=1"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--lan" (
+if /I "!ARG!"=="--lan" (
     set "OPT_SERVER=1"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--headless" (
+if /I "!ARG!"=="--headless" (
     set "OPT_SERVER=1"
     set "OPT_HEADLESS=1"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--with-ui" (
+if /I "!ARG!"=="--with-ui" (
     set "OPT_WITH_UI=1"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--update-engine" (
+if /I "!ARG!"=="--update-engine" (
     set "OPT_UPDATE=all"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--update" (
+if /I "!ARG!"=="--update" (
     set "OPT_UPDATE=all"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--yes" (
+if /I "!ARG!"=="--yes" (
     set "OPT_YES=1"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="-y" (
+if /I "!ARG!"=="-y" (
     set "OPT_YES=1"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--help" (
+if /I "!ARG!"=="--help" (
     set "OPT_HELP=1"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="-h" (
+if /I "!ARG!"=="-h" (
     set "OPT_HELP=1"
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--engine" (
+if /I "!ARG!"=="--engine" (
     set "OPT_ENGINE=%~2"
     shift
     shift
     goto parse_args
 )
-if /I "%ARG%"=="--model" (
+if /I "!ARG!"=="--model" (
     set "OPT_MODEL=%~2"
     shift
     shift
     goto parse_args
 )
 
-:: Prefix checks use substring expansion to survive & and | in values.
+:: Prefix checks use substring expansion to survive &, | and quotes in values.
 if /I "!ARG:~0,9!"=="--engine=" (
-    for /f "tokens=1,* delims==" %%a in ("%ARG%") do set "OPT_ENGINE=%%b"
+    set "OPT_ENGINE=!ARG:~9!"
     shift
     goto parse_args
 )
 if /I "!ARG:~0,8!"=="--model=" (
-    for /f "tokens=1,* delims==" %%a in ("%ARG%") do set "OPT_MODEL=%%b"
+    set "OPT_MODEL=!ARG:~8!"
     shift
     goto parse_args
 )
 if /I "!ARG:~0,16!"=="--update-engine=" (
-    for /f "tokens=1,* delims==" %%a in ("%ARG%") do set "OPT_UPDATE=%%b"
+    set "OPT_UPDATE=!ARG:~16!"
     shift
     goto parse_args
 )
 
-echo [WARN] Ignoring unknown option: %ARG% >> "%~dp0anythingllm_data\logs\launcher-args.log" 2>nul
+echo [WARN] Ignoring unknown option: !ARG! >> "%~dp0anythingllm_data\logs\launcher-args.log" 2>nul
 shift
 goto parse_args
 
@@ -197,43 +197,65 @@ if exist "%~dp0.env" (
 :: Strip common whitespace/quotes from engine and numeric values.
 set "CFG_ENGINE=!CFG_ENGINE: =!"
 set "CFG_ENGINE=!CFG_ENGINE:"=!"
-if defined OPT_ENGINE set "CFG_ENGINE=%OPT_ENGINE%"
-if /I "%CFG_ENGINE%"=="llama.cpp" set "CFG_ENGINE=llamacpp"
-if /I "%CFG_ENGINE%"=="llama-cpp" set "CFG_ENGINE=llamacpp"
-if /I not "%CFG_ENGINE%"=="llamacpp" set "CFG_ENGINE=ollama"
+if defined OPT_ENGINE set "CFG_ENGINE=!OPT_ENGINE!"
+if /I "!CFG_ENGINE!"=="llama.cpp" set "CFG_ENGINE=llamacpp"
+if /I "!CFG_ENGINE!"=="llama-cpp" set "CFG_ENGINE=llamacpp"
+if /I not "!CFG_ENGINE!"=="llamacpp" set "CFG_ENGINE=ollama"
 
-set "SERVER_MODE=%CFG_SERVER%"
+set "CFG_SERVER=!CFG_SERVER: =!"
+set "CFG_SERVER=!CFG_SERVER:"=!"
+set "SERVER_MODE=0"
+if "!CFG_SERVER!"=="1" set "SERVER_MODE=1"
 if defined OPT_SERVER set "SERVER_MODE=1"
-if not "%SERVER_MODE%"=="1" set "SERVER_MODE=0"
 
 :: Normalise numeric settings from .env (spaces/quotes/0 = auto).
+set "CFG_AUTO_TUNE=!CFG_AUTO_TUNE: =!"
+set "CFG_AUTO_TUNE=!CFG_AUTO_TUNE:"=!"
 set "CFG_OLLAMA_PORT=!CFG_OLLAMA_PORT: =!"
 set "CFG_LLAMACPP_PORT=!CFG_LLAMACPP_PORT: =!"
 set "CFG_LAN_CHAT_PORT=!CFG_LAN_CHAT_PORT: =!"
 set "CFG_OLLAMA_NUM_PARALLEL=!CFG_OLLAMA_NUM_PARALLEL: =!"
+set "CFG_LLAMACPP_NGL=!CFG_LLAMACPP_NGL: =!"
+set "CFG_LLAMACPP_THREADS=!CFG_LLAMACPP_THREADS: =!"
+set "CFG_LLAMACPP_CTX=!CFG_LLAMACPP_CTX: =!"
 set "CFG_OLLAMA_PORT=!CFG_OLLAMA_PORT:"=!"
 set "CFG_LLAMACPP_PORT=!CFG_LLAMACPP_PORT:"=!"
 set "CFG_LAN_CHAT_PORT=!CFG_LAN_CHAT_PORT:"=!"
 set "CFG_OLLAMA_NUM_PARALLEL=!CFG_OLLAMA_NUM_PARALLEL:"=!"
-if "%CFG_OLLAMA_PORT%"=="" set "CFG_OLLAMA_PORT=0"
-if "%CFG_LLAMACPP_PORT%"=="" set "CFG_LLAMACPP_PORT=0"
-if "%CFG_LAN_CHAT_PORT%"=="" set "CFG_LAN_CHAT_PORT=8090"
-if "%CFG_OLLAMA_NUM_PARALLEL%"=="" set "CFG_OLLAMA_NUM_PARALLEL=1"
+set "CFG_LLAMACPP_NGL=!CFG_LLAMACPP_NGL:"=!"
+set "CFG_LLAMACPP_THREADS=!CFG_LLAMACPP_THREADS:"=!"
+set "CFG_LLAMACPP_CTX=!CFG_LLAMACPP_CTX:"=!"
+if "!CFG_OLLAMA_PORT!"=="" set "CFG_OLLAMA_PORT=0"
+if "!CFG_LLAMACPP_PORT!"=="" set "CFG_LLAMACPP_PORT=0"
+if "!CFG_LAN_CHAT_PORT!"=="" set "CFG_LAN_CHAT_PORT=8090"
+if "!CFG_OLLAMA_NUM_PARALLEL!"=="" set "CFG_OLLAMA_NUM_PARALLEL=1"
+if "!CFG_LLAMACPP_NGL!"=="" set "CFG_LLAMACPP_NGL=auto"
+if "!CFG_LLAMACPP_THREADS!"=="" set "CFG_LLAMACPP_THREADS=auto"
+if "!CFG_LLAMACPP_CTX!"=="" set "CFG_LLAMACPP_CTX=auto"
 set "NUM=1"
-for /f "delims=0123456789" %%x in ("%CFG_OLLAMA_PORT%") do set "NUM=0"
-if "%NUM%"=="0" set "CFG_OLLAMA_PORT=0"
+for /f "delims=0123456789" %%x in ("!CFG_OLLAMA_PORT!") do set "NUM=0"
+if "!NUM!"=="0" set "CFG_OLLAMA_PORT=0"
 set "NUM=1"
-for /f "delims=0123456789" %%x in ("%CFG_LLAMACPP_PORT%") do set "NUM=0"
-if "%NUM%"=="0" set "CFG_LLAMACPP_PORT=0"
+for /f "delims=0123456789" %%x in ("!CFG_LLAMACPP_PORT!") do set "NUM=0"
+if "!NUM!"=="0" set "CFG_LLAMACPP_PORT=0"
 set "NUM=1"
-for /f "delims=0123456789" %%x in ("%CFG_LAN_CHAT_PORT%") do set "NUM=0"
-if "%NUM%"=="0" set "CFG_LAN_CHAT_PORT=8090"
+for /f "delims=0123456789" %%x in ("!CFG_LAN_CHAT_PORT!") do set "NUM=0"
+if "!NUM!"=="0" set "CFG_LAN_CHAT_PORT=8090"
 set "NUM=1"
-for /f "delims=0123456789" %%x in ("%CFG_OLLAMA_NUM_PARALLEL%") do set "NUM=0"
-if "%NUM%"=="0" set "CFG_OLLAMA_NUM_PARALLEL=1"
+for /f "delims=0123456789" %%x in ("!CFG_OLLAMA_NUM_PARALLEL!") do set "NUM=0"
+if "!NUM!"=="0" set "CFG_OLLAMA_NUM_PARALLEL=1"
+set "NUM=1"
+for /f "delims=0123456789" %%x in ("!CFG_LLAMACPP_NGL!") do set "NUM=0"
+if "!NUM!"=="0" set "CFG_LLAMACPP_NGL=auto"
+set "NUM=1"
+for /f "delims=0123456789" %%x in ("!CFG_LLAMACPP_THREADS!") do set "NUM=0"
+if "!NUM!"=="0" set "CFG_LLAMACPP_THREADS=auto"
+set "NUM=1"
+for /f "delims=0123456789" %%x in ("!CFG_LLAMACPP_CTX!") do set "NUM=0"
+if "!NUM!"=="0" set "CFG_LLAMACPP_CTX=auto"
 
 set "ENGINE_LABEL=Ollama"
-if /I "%CFG_ENGINE%"=="llamacpp" set "ENGINE_LABEL=llama.cpp"
+if /I "!CFG_ENGINE!"=="llamacpp" set "ENGINE_LABEL=llama.cpp"
 
 :: -------------------------------------------------------
 :: UPDATE MODE — refresh engines/UI without touching data
@@ -241,14 +263,16 @@ if /I "%CFG_ENGINE%"=="llamacpp" set "ENGINE_LABEL=llama.cpp"
 if defined OPT_UPDATE (
     echo.
     echo Updating engines and UI ^(models and chats preserved^)...
-    set "UPD_ARGS=-UpdateEngine"
-    if /I "%OPT_UPDATE%"=="both" set "OPT_UPDATE=all"
-    if /I not "%OPT_UPDATE%"=="all" set "UPD_ARGS=!UPD_ARGS! -Engine %OPT_UPDATE%"
-    if defined OPT_YES set "UPD_ARGS=!UPD_ARGS! -Yes"
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-core.ps1" !UPD_ARGS!
-    set "UPD_EXIT=%ERRORLEVEL%"
+    set "UPD_TARGET=!OPT_UPDATE!"
+    if /I "!OPT_UPDATE!"=="both" set "UPD_TARGET=all"
+    echo !UPD_TARGET!| findstr /i /x "all ollama anythingllm ui llamacpp llama.cpp llama" >nul || set "UPD_TARGET=all"
+    set "PX_UPDATE_ENGINE=1"
+    set "PX_ENGINE=!UPD_TARGET!"
+    if defined OPT_YES set "PX_YES=1"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-core.ps1"
+    set "UPD_EXIT=!ERRORLEVEL!"
     if not defined OPT_YES pause
-    exit /b %UPD_EXIT%
+    exit /b !UPD_EXIT!
 )
 
 :: -------------------------------------------------------
@@ -296,8 +320,8 @@ if not exist "%LOG_DIR%" mkdir "%LOG_DIR%" 2>nul
 :: MODEL SELECTION
 :: -------------------------------------------------------
 set "MODEL_NAME="
-if defined OPT_MODEL set "MODEL_NAME=%OPT_MODEL%"
-if not defined MODEL_NAME set "MODEL_NAME=%CFG_LLAMACPP_MODEL%"
+if defined OPT_MODEL set "MODEL_NAME=!OPT_MODEL!"
+if not defined MODEL_NAME set "MODEL_NAME=!CFG_LLAMACPP_MODEL!"
 if not defined MODEL_NAME (
     if exist "%~dp0models\installed-models.txt" (
         for /f "usebackq tokens=1 delims=|" %%m in ("%~dp0models\installed-models.txt") do (
@@ -308,7 +332,10 @@ if not defined MODEL_NAME (
 )
 :got_model
 if not defined MODEL_NAME set "MODEL_NAME=nemomix-local"
-if /I "%MODEL_NAME%"=="nemomix-local_X" set "MODEL_NAME=nemomix-local"
+if /I "!MODEL_NAME!"=="nemomix-local_X" set "MODEL_NAME=nemomix-local"
+:: Sanitise model alias via environment variable (no interpolation into PowerShell text).
+for /f "usebackq delims=" %%n in (`powershell -NoProfile -Command "$n=$env:MODEL_NAME -replace '[^A-Za-z0-9._-]',''; while($n -match '\.\.'){$n=$n -replace '\.\.','.'}; $n=$n.TrimStart('.'); if(-not $n){$n='nemomix-local'}; $n"`) do set "MODEL_NAME=%%n"
+if not defined MODEL_NAME set "MODEL_NAME=nemomix-local"
 
 set "MODEL_FILE="
 if exist "%~dp0models\%MODEL_NAME%.gguf" set "MODEL_FILE=%MODEL_NAME%.gguf"
@@ -323,8 +350,8 @@ if not defined MODEL_FILE (
     )
 )
 :got_file
-if defined MODEL_FILE set "MODEL_FILE=!MODEL_FILE:./=!"
-if defined MODEL_FILE set "MODEL_FILE=!MODEL_FILE:.\=!"
+if defined MODEL_FILE for %%F in ("!MODEL_FILE!") do set "MODEL_FILE=%%~nxF"
+if defined MODEL_FILE if "!MODEL_FILE!"=="!MODEL_FILE:..=!" ( ) else set "MODEL_FILE="
 if not defined MODEL_FILE (
     for %%f in ("%~dp0models\*.gguf") do (
         set "MODEL_FILE=%%~nxf"
@@ -347,8 +374,8 @@ if exist "%~dp0models\Modelfile-%MODEL_NAME%" (
         )
     )
 )
-if defined MMPROJ_FILE set "MMPROJ_FILE=!MMPROJ_FILE:./=!"
-if defined MMPROJ_FILE set "MMPROJ_FILE=!MMPROJ_FILE:.\=!"
+if defined MMPROJ_FILE for %%F in ("!MMPROJ_FILE!") do set "MMPROJ_FILE=%%~nxF"
+if defined MMPROJ_FILE if "!MMPROJ_FILE!"=="!MMPROJ_FILE:..=!" ( ) else set "MMPROJ_FILE="
 set "MMPROJ_PATH="
 if defined MMPROJ_FILE if exist "%~dp0models\!MMPROJ_FILE!" (
     set "MMPROJ_PATH=%~dp0models\!MMPROJ_FILE!"
@@ -385,11 +412,11 @@ if "%LAN_CHAT_PORT%"=="0" (
 set "BIND_HOST=127.0.0.1"
 if "%SERVER_MODE%"=="1" set "BIND_HOST=0.0.0.0"
 
-echo [+] Engine: %ENGINE_LABEL%
-echo [+] Model:  %MODEL_NAME%
-if defined MODEL_FILE echo [+] GGUF:   %MODEL_FILE%
-echo [+] Port:   %ENGINE_PORT%
-echo [%date% %time%] Engine=%CFG_ENGINE% Model=%MODEL_NAME% Port=%ENGINE_PORT% >> "%LOG_FILE%" 2>nul
+echo [+] Engine: !ENGINE_LABEL!
+echo [+] Model:  !MODEL_NAME!
+if defined MODEL_FILE echo [+] GGUF:   !MODEL_FILE!
+echo [+] Port:   !ENGINE_PORT!
+echo [%date% %time%] Engine=!CFG_ENGINE! Model=!MODEL_NAME! Port=!ENGINE_PORT! >> "%LOG_FILE%" 2>nul
 
 :: -------------------------------------------------------
 :: HARDWARE AUTO-TUNING
@@ -402,7 +429,7 @@ set "HW_THREADS=4"
 set "HW_CTX=4096"
 set "HW_RAM_GB=0"
 set "HW_ACCEL_NOTE=CPU only"
-set "AUTO_TUNE=%CFG_AUTO_TUNE%"
+set "AUTO_TUNE=!CFG_AUTO_TUNE!"
 
 if exist "%TOOLS%\hardware.ps1" (
     for /f "usebackq tokens=1,* delims==" %%a in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%TOOLS%\hardware.ps1" -ModelPath "%MODEL_PATH%"`) do (
@@ -418,19 +445,13 @@ if exist "%TOOLS%\hardware.ps1" (
 )
 
 :: User overrides in .env (numbers only; "auto" keeps detection)
-set "NUM=1"
-for /f "delims=0123456789" %%x in ("%CFG_LLAMACPP_NGL%") do set "NUM=0"
-if "%NUM%"=="1" if not "%CFG_LLAMACPP_NGL%"=="" set "HW_NGL=%CFG_LLAMACPP_NGL%"
-set "NUM=1"
-for /f "delims=0123456789" %%x in ("%CFG_LLAMACPP_THREADS%") do set "NUM=0"
-if "%NUM%"=="1" if not "%CFG_LLAMACPP_THREADS%"=="" set "HW_THREADS=%CFG_LLAMACPP_THREADS%"
-set "NUM=1"
-for /f "delims=0123456789" %%x in ("%CFG_LLAMACPP_CTX%") do set "NUM=0"
-if "%NUM%"=="1" if not "%CFG_LLAMACPP_CTX%"=="" set "HW_CTX=%CFG_LLAMACPP_CTX%"
+if not "!CFG_LLAMACPP_NGL!"=="auto" if not "!CFG_LLAMACPP_NGL!"=="" set "HW_NGL=!CFG_LLAMACPP_NGL!"
+if not "!CFG_LLAMACPP_THREADS!"=="auto" if not "!CFG_LLAMACPP_THREADS!"=="" set "HW_THREADS=!CFG_LLAMACPP_THREADS!"
+if not "!CFG_LLAMACPP_CTX!"=="auto" if not "!CFG_LLAMACPP_CTX!"=="" set "HW_CTX=!CFG_LLAMACPP_CTX!"
 
-echo [+] Acceleration: %HW_ACCEL_NOTE%
-echo [+] Tuning: layers=%HW_NGL% threads=%HW_THREADS% ctx=%HW_CTX%
-echo [%date% %time%] HW %HW_ACCEL% %HW_GPU_NAME% ngl=%HW_NGL% threads=%HW_THREADS% ctx=%HW_CTX% >> "%LOG_FILE%" 2>nul
+echo [+] Acceleration: !HW_ACCEL_NOTE!
+echo [+] Tuning: layers=!HW_NGL! threads=!HW_THREADS! ctx=!HW_CTX!
+echo [%date% %time%] HW !HW_ACCEL! !HW_GPU_NAME! ngl=!HW_NGL! threads=!HW_THREADS! ctx=!HW_CTX! >> "%LOG_FILE%" 2>nul
 
 :: -------------------------------------------------------
 :: START THE ENGINE
@@ -438,8 +459,20 @@ echo [%date% %time%] HW %HW_ACCEL% %HW_GPU_NAME% ngl=%HW_NGL% threads=%HW_THREAD
 echo.
 echo Starting %ENGINE_LABEL% on %BIND_HOST%:%ENGINE_PORT%...
 set "ENGINE_PID="
-for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%TOOLS%\start-engine.ps1" -Engine %CFG_ENGINE% -UsbRoot "%USB_ARG%" -ModelPath "%MODEL_PATH%" -ModelAlias "%MODEL_NAME%" -MmprojPath "!MMPROJ_PATH!" -Port %ENGINE_PORT% -BindHost %BIND_HOST% -Ngl %HW_NGL% -Ctx %HW_CTX% -Threads %HW_THREADS% -ExtraArgs "%CFG_LLAMACPP_EXTRA_ARGS%" -KeepAlive "%CFG_OLLAMA_KEEP_ALIVE%" -NumParallel %CFG_OLLAMA_NUM_PARALLEL% -LogFile "%LOG_DIR%\engine-%LOG_TS%.log"`) do set "ENGINE_PID=%%p"
+:: Pass potentially untrusted strings via environment variables, never as inline PowerShell text.
+set "PX_START_USBROOT=!USB_ARG!"
+set "PX_MODEL_PATH=!MODEL_PATH!"
+set "PX_MODEL_ALIAS=!MODEL_NAME!"
+set "PX_MMPROJ_PATH=!MMPROJ_PATH!"
+set "PX_EXTRA_ARGS=!CFG_LLAMACPP_EXTRA_ARGS!"
+set "PX_KEEP_ALIVE=!CFG_OLLAMA_KEEP_ALIVE!"
+set "PX_LOG_FILE=!LOG_DIR!\engine-!LOG_TS!.log"
+for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%TOOLS%\start-engine.ps1" -Engine %CFG_ENGINE% -Port %ENGINE_PORT% -BindHost %BIND_HOST% -Ngl %HW_NGL% -Ctx %HW_CTX% -Threads %HW_THREADS% -NumParallel %CFG_OLLAMA_NUM_PARALLEL%`) do set "ENGINE_PID=%%p"
 
+if defined ENGINE_PID (
+    echo !ENGINE_PID!| findstr /r "^[0-9][0-9]*$" >nul
+    if errorlevel 1 set "ENGINE_PID="
+)
 if not defined ENGINE_PID (
     echo [ERROR] Could not start the engine. See:
     echo   %LOG_DIR%\engine-%LOG_TS%.log.err.log
@@ -447,10 +480,10 @@ if not defined ENGINE_PID (
     pause
     exit /b 1
 )
-echo %ENGINE_PID% > "%~dp0anythingllm_data\.session_pids"
-echo [+] Engine PID: %ENGINE_PID%
-echo [%date% %time%] Engine PID %ENGINE_PID% >> "%LOG_FILE%" 2>nul
-powershell -NoProfile -Command "(Get-Process -Id %ENGINE_PID% -ErrorAction SilentlyContinue).PriorityClass = 'AboveNormal'" >nul 2>&1
+echo !ENGINE_PID! > "%~dp0anythingllm_data\.session_pids"
+echo [+] Engine PID: !ENGINE_PID!
+echo [%date% %time%] Engine PID !ENGINE_PID! >> "%LOG_FILE%" 2>nul
+powershell -NoProfile -Command "(Get-Process -Id !ENGINE_PID! -ErrorAction SilentlyContinue).PriorityClass = 'AboveNormal'" >nul 2>&1
 
 :: -------------------------------------------------------
 :: HEALTH CHECK
@@ -471,9 +504,10 @@ if errorlevel 1 (
 :: -------------------------------------------------------
 set "TOKEN_LIMIT=4096"
 if exist "%TOOLS%\config-anythingllm.ps1" (
-    set "CFG_ARGS=-Engine %CFG_ENGINE% -UsbRoot "%USB_ARG%" -Port %ENGINE_PORT% -Model "%MODEL_NAME%""
-    if "%SERVER_MODE%"=="1" set "CFG_ARGS=!CFG_ARGS! -ServerMode -LanPort %LAN_CHAT_PORT%"
-    for /f "usebackq tokens=*" %%t in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%TOOLS%\config-anythingllm.ps1" !CFG_ARGS!`) do set "TOKEN_LIMIT=%%t"
+    set "PX_USB_ROOT=!USB_ARG!"
+    set "PX_MODEL_ALIAS=!MODEL_NAME!"
+    set "PX_SERVER_MODE=!SERVER_MODE!"
+    for /f "usebackq tokens=*" %%t in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%TOOLS%\config-anythingllm.ps1" -Engine %CFG_ENGINE% -Port %ENGINE_PORT% -LanPort %LAN_CHAT_PORT%`) do set "TOKEN_LIMIT=%%t"
 )
 echo [+] AnythingLLM configured: %CFG_ENGINE% @ 127.0.0.1:%ENGINE_PORT% ^(token_limit=%TOKEN_LIMIT%^)
 echo [%date% %time%] AnythingLLM provider=%CFG_ENGINE% port=%ENGINE_PORT% >> "%LOG_FILE%" 2>nul
@@ -579,14 +613,17 @@ pause
 :: -------------------------------------------------------
 set "PID_FILE=%~dp0anythingllm_data\.session_pids"
 if exist "%PID_FILE%" (
-    for /f "usebackq tokens=1" %%a in ("%PID_FILE%") do taskkill /PID %%a /T /F >nul 2>&1
+    for /f "usebackq tokens=1" %%a in ("%PID_FILE%") do (
+        echo %%a| findstr /r "^[0-9][0-9]*$" >nul && taskkill /PID "%%a" /T /F >nul 2>&1
+    )
     del "%PID_FILE%" 2>nul
 )
-if defined CHAT_PID taskkill /PID %CHAT_PID% /T /F >nul 2>&1
-if defined ENGINE_PID taskkill /PID %ENGINE_PID% /T /F >nul 2>&1
+if defined CHAT_PID taskkill /PID "%CHAT_PID%" /T /F >nul 2>&1
+if defined ENGINE_PID taskkill /PID "%ENGINE_PID%" /T /F >nul 2>&1
 
 :: Terminate AnythingLLM only from this USB path to avoid host instances
-powershell -NoProfile -Command "Get-Process -Name AnythingLLM -ErrorAction SilentlyContinue ^| Where-Object { $_.Path -like '%ESC_APP_PATH%' -or $_.Path -like '%~dp0*' } ^| ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+set "PX_SHUTDOWN_ROOT=!USB_ARG!\"
+powershell -NoProfile -Command "Get-Process -Name AnythingLLM -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ([string]::Equals($_.Path, $env:APP_PATH, [System.StringComparison]::OrdinalIgnoreCase) -or $_.Path.StartsWith($env:PX_SHUTDOWN_ROOT, [System.StringComparison]::OrdinalIgnoreCase)) } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 echo [%date% %time%] Shutdown complete >> "%LOG_FILE%" 2>nul
 echo.
 echo AI Engine shut down. You may safely eject the USB.

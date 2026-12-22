@@ -57,11 +57,30 @@ ok()   { echo -e "${C_G}[OK]${C_N} $*"; }
 warn() { echo -e "${C_Y}[WARN]${C_N} $*"; }
 fail() { echo -e "${C_R}[FAIL]${C_N} $*"; ERRORS=$((ERRORS + 1)); }
 
+verify_sha256() {
+    local file="$1" expected="${2:-}"
+    [[ -z "$expected" ]] && return 0
+    local actual=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$file" 2>/dev/null | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 "$file" 2>/dev/null | awk '{print $1}')
+    fi
+    actual=$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')
+    expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+    [[ -n "$actual" && "$actual" == "$expected" ]]
+}
+
 download() {
-    local url="$1" dest="$2"
+    local url="$1" dest="$2" expected_sha="${3:-}"
     local part="${dest}.part"
     rm -f "$part" 2>/dev/null || true
     if curl -fL --progress-bar --retry 3 --retry-delay 5 -o "$part" "$url"; then
+        if [[ -n "$expected_sha" ]] && ! verify_sha256 "$part" "$expected_sha"; then
+            warn "SHA-256 verification failed for $url - deleting download"
+            rm -f "$part" 2>/dev/null || true
+            return 1
+        fi
         mv "$part" "$dest"
         return 0
     fi
@@ -69,24 +88,59 @@ download() {
     return 1
 }
 
-extract_archive() {    local archive="$1" dest="$2"
+check_tar_members() {
+    local archive="$1" listing entry
+    listing=$(tar -tf "$archive" 2>/dev/null) || return 1
+    while IFS= read -r entry; do
+        [[ -z "$entry" ]] && continue
+        case "$entry" in
+            /*|..|../*|*/../*|*/..|*\\*)
+                warn "Refusing unsafe archive entry: $entry"
+                return 1
+                ;;
+        esac
+    done <<< "$listing"
+    return 0
+}
+
+check_zip_members() {
+    local archive="$1" listing entry
+    listing=$(unzip -Z1 "$archive" 2>/dev/null) || return 1
+    while IFS= read -r entry; do
+        [[ -z "$entry" ]] && continue
+        case "$entry" in
+            /*|..|../*|*/../*|*/..)
+                warn "Refusing unsafe archive entry: $entry"
+                return 1
+                ;;
+        esac
+    done <<< "$listing"
+    return 0
+}
+
+extract_archive() {
+    local archive="$1" dest="$2"
     mkdir -p "$dest" 2>/dev/null || true
     case "$archive" in
         *.zip)
             if command -v unzip >/dev/null 2>&1; then
+                check_zip_members "$archive" || return 1
                 unzip -q -o "$archive" -d "$dest"
             else
                 return 1
             fi
             ;;
         *.tgz|*.tar.gz)
+            check_tar_members "$archive" || return 1
             tar -xzf "$archive" -C "$dest"
             ;;
         *.tar.zst)
             if command -v zstd >/dev/null 2>&1 && zstd -d "$archive" -o "${archive%.zst}" 2>/dev/null; then
+                check_tar_members "${archive%.zst}" || { rm -f "${archive%.zst}"; return 1; }
                 tar -xf "${archive%.zst}" -C "$dest"
                 rm -f "${archive%.zst}"
             else
+                check_tar_members "$archive" || return 1
                 tar -I zstd -xf "$archive" -C "$dest" 2>/dev/null || tar -xf "$archive" -C "$dest"
             fi
             ;;
@@ -130,7 +184,7 @@ update_ollama() {
         local extract="$TMP_ROOT/ollama-mac"
         if [[ -z "$url" ]]; then fail "OLLAMA_MAC_URL is not set in versions.env"; return; fi
         log "Updating Ollama $OLLAMA_VERSION (macOS)..."
-        rm -rf "$extract"; download "$url" "$archive" || { fail "Ollama download failed"; return; }
+        rm -rf "$extract"; download "$url" "$archive" "${OLLAMA_MAC_SHA256:-}" || { fail "Ollama download failed"; return; }
         extract_archive "$archive" "$extract" || { fail "Could not extract Ollama"; return; }
         mkdir -p "$dir"
         # ollama_mac contains only the engine; model data lives in ollama/data.
@@ -147,7 +201,7 @@ update_ollama() {
         local extract="$TMP_ROOT/ollama-linux"
         if [[ -z "$url" ]]; then fail "OLLAMA_LINUX_URL is not set in versions.env"; return; fi
         log "Updating Ollama $OLLAMA_VERSION (Linux)..."
-        rm -rf "$extract"; download "$url" "$archive" || { fail "Ollama download failed"; return; }
+        rm -rf "$extract"; download "$url" "$archive" "${OLLAMA_LINUX_SHA256:-}" || { fail "Ollama download failed"; return; }
         extract_archive "$archive" "$extract" || { fail "Could not extract Ollama"; return; }
         mkdir -p "$dir"
         # Preserve ollama/data (multi-GB GGUF model store).
@@ -175,12 +229,14 @@ update_anythingllm() {
         local url="${ANYTHINGLLM_MAC_URL:-}"
         local archive="$TMP_ROOT/AnythingLLM.dmg"
         local app_dir="$USB_DIR/anythingllm_mac"
+        local sha="${ANYTHINGLLM_MAC_SHA256:-}"
         if [[ "$(uname -m 2>/dev/null || echo arm64)" == "x86_64" && -n "${ANYTHINGLLM_MAC_INTEL_URL:-}" ]]; then
             url="$ANYTHINGLLM_MAC_INTEL_URL"
+            sha="${ANYTHINGLLM_MAC_INTEL_SHA256:-}"
         fi
         if [[ -z "$url" ]]; then fail "ANYTHINGLLM_MAC_URL is not set"; return; fi
         log "Updating AnythingLLM $ANYTHINGLLM_VERSION (macOS)..."
-        download "$url" "$archive" || { fail "AnythingLLM download failed"; return; }
+        download "$url" "$archive" "$sha" || { fail "AnythingLLM download failed"; return; }
         local mount_out mount_dir dev_node
         mount_out=$(hdiutil attach -nobrowse "$archive" 2>&1 || true)
         dev_node=$(echo "$mount_out" | grep -o '/dev/disk[0-9][^[:space:]]*' | head -1)
@@ -205,7 +261,7 @@ update_anythingllm() {
         [[ -z "$url" ]] && { fail "ANYTHINGLLM_LINUX_URL is not set"; return; }
         log "Updating AnythingLLM $ANYTHINGLLM_VERSION (Linux AppImage)..."
         mkdir -p "$USB_DIR/anythingllm" "$USB_DIR/installer_data" 2>/dev/null || true
-        download "$url" "$new" || { fail "AnythingLLM download failed"; return; }
+        download "$url" "$new" "${ANYTHINGLLM_LINUX_SHA256:-}" || { fail "AnythingLLM download failed"; return; }
         chmod +x "$new" 2>/dev/null || true
         mv -f "$new" "$dest" 2>/dev/null || { fail "Could not replace AppImage"; return; }
         UPDATED+=("AnythingLLM $ANYTHINGLLM_VERSION")
