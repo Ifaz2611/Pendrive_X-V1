@@ -12,6 +12,8 @@ A friendly, step-by-step guide for first-time users.
 - A 64-bit computer (Windows, macOS, or Linux)
 
 > Not sure which model to pick? Start with **model 1** (best quality) or **model 5** (lightweight, works on almost anything). You can add more later — re-running the installer never re-downloads what you already have.
+>
+> The catalog has 12 presets: chat models (1–6), **vision models** that understand images (7–9), and **embedding/reranker models** (10–12) that power private document chat (RAG) inside AnythingLLM. Each model comes in several quality sizes — `Q4_K_M` is the default; `Q8_0` is sharper but needs more RAM, `Q2_K`/`IQ3_XXS` are tiny for weak machines.
 
 ---
 
@@ -54,7 +56,9 @@ Pick your operating system:
 1. Open the USB drive in File Explorer.
 2. Double-click **`install.bat`**.
 3. When asked for models, type a number like `1`, several like `1,3`, or `all`.
-4. **Wait.** This downloads gigabytes — it can take a while depending on your internet.
+   - Add `:Q8_0` (or another tier) after a number to pick a bigger/sharper version, e.g. `1:Q8_0`.
+   - Type `search: <what you want>` (e.g. `search: phi-3`) to search HuggingFace for any GGUF model and install it.
+4. **Wait.** This downloads gigabytes — it can take a while depending on your internet. Downloads are verified automatically (size + checksum) before they're kept.
 5. **Important:** when the **AnythingLLM installer** window pops up, click **Browse** and choose a folder **inside the USB**, e.g. `E:\anythingllm`. Do *not* pick Program Files — it must live on the drive.
 6. Close the AnythingLLM installer when it finishes. Installation is done.
 
@@ -180,7 +184,9 @@ Edit `anythingllm_data/storage/.env` on the USB and raise `OLLAMA_MODEL_TOKEN_LI
 | AnythingLLM window missing | Re-run the installer; when it asks, pick `E:\anythingllm` on the USB |
 | AI is very slow | Use model `5` or `6`; lower token limit to `4096`; use a USB 3.0 port; close other apps |
 | Engine won't start | Run `doctor.bat` (Windows) or `bash doctor.sh` (Linux/macOS) for diagnostics |
-| Download failed halfway | Re-run the installer — it resumes/skips valid files. Check you have enough free space |
+| Download failed halfway | Re-run the installer — it resumes `.part` files and skips valid ones. Check you have enough free space |
+| "SHA-256 verification failed" | The download was corrupt or the mirror served bad data — just re-run the installer |
+| "Refusing non-HTTP(S) URL" | Custom model URLs must start with `http://` or `https://` |
 | Phone can't connect | Same Wi-Fi? Allow the port in the firewall? Avoid guest networks |
 
 Still stuck? Check `anythingllm_data/logs/` on the USB for detailed logs.
