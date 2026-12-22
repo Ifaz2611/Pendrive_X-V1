@@ -144,11 +144,15 @@ if [[ "$INFERENCE_ENGINE" == "llamacpp" ]]; then
     echo -e "${GREEN}[✓]${NC} llama.cpp engine ready (Metal)"
 else
     OLLAMA_MAC_URL_EFFECTIVE="${OLLAMA_MAC_URL:-https://github.com/ollama/ollama/releases/latest/download/ollama-darwin.zip}"
+    if [[ "$OLLAMA_MAC_URL_EFFECTIVE" != http://* && "$OLLAMA_MAC_URL_EFFECTIVE" != https://* ]]; then
+        echo -e "${RED}[ERROR]${NC} Refusing non-HTTP(S) Ollama URL."
+        exit 1
+    fi
     if [[ ! -d "$MAC_OLLAMA_DIR/Ollama.app" && ! -f "$MAC_OLLAMA_DIR/ollama" ]]; then
         echo -e "${YELLOW}[FIRST RUN]${NC} Downloading the AI Engine for macOS..."
         echo -e "${DGRAY}→ Fetching from official Ollama release channel...${NC}"
         mkdir -p "$MAC_OLLAMA_DIR"
-        if ! curl -fL --progress-bar --retry 2 --retry-delay 5 \
+        if ! curl -fL --proto '=http,https' --proto-redir '=http,https' --progress-bar --retry 2 --retry-delay 5 \
             "$OLLAMA_MAC_URL_EFFECTIVE" \
             -o "$MAC_OLLAMA_DIR/ollama-darwin.zip"; then
             echo -e "${RED}[ERROR]${NC} Ollama download failed."
@@ -195,14 +199,25 @@ if [ ! -d "$USB_DIR/anythingllm_mac/AnythingLLM.app" ]; then
         DEFAULT_DMG_URL="https://cdn.anythingllm.com/latest/AnythingLLMDesktop.dmg"
     fi
     ANYTHINGLLM_MAC_URL_EFFECTIVE="${ANYTHINGLLM_MAC_URL:-$DEFAULT_DMG_URL}"
-    if ! curl -fL --progress-bar --retry 2 --retry-delay 5 \
+    if [[ "$ARCH" == "x86_64" && -n "${ANYTHINGLLM_MAC_INTEL_URL:-}" ]]; then
+        ANYTHINGLLM_MAC_URL_EFFECTIVE="$ANYTHINGLLM_MAC_INTEL_URL"
+    fi
+    if [[ "$ANYTHINGLLM_MAC_URL_EFFECTIVE" != http://* && "$ANYTHINGLLM_MAC_URL_EFFECTIVE" != https://* ]]; then
+        echo -e "${RED}[ERROR]${NC} Refusing non-HTTP(S) AnythingLLM URL."
+        exit 1
+    fi
+    ANYTHINGLLM_MAC_SHA_EFFECTIVE="${ANYTHINGLLM_MAC_SHA256:-}"
+    if [[ "$ARCH" == "x86_64" && -n "${ANYTHINGLLM_MAC_INTEL_SHA256:-}" ]]; then
+        ANYTHINGLLM_MAC_SHA_EFFECTIVE="$ANYTHINGLLM_MAC_INTEL_SHA256"
+    fi
+    if ! curl -fL --proto '=http,https' --proto-redir '=http,https' --progress-bar --retry 2 --retry-delay 5 \
         "$ANYTHINGLLM_MAC_URL_EFFECTIVE" \
         -o "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg"; then
         echo -e "${RED}[ERROR]${NC} AnythingLLM download failed."
         rm -f "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg"
         exit 1
     fi
-    if [[ -n "${ANYTHINGLLM_MAC_SHA256:-}" ]] && ! px_verify_sha256 "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg" "$ANYTHINGLLM_MAC_SHA256"; then
+    if [[ -n "$ANYTHINGLLM_MAC_SHA_EFFECTIVE" ]] && ! px_verify_sha256 "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg" "$ANYTHINGLLM_MAC_SHA_EFFECTIVE"; then
         echo -e "${RED}[ERROR]${NC} AnythingLLM SHA-256 verification failed."
         rm -f "$USB_DIR/anythingllm_mac/AnythingLLM_Installer.dmg"
         exit 1

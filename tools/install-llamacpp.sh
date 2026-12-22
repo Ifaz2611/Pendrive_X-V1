@@ -136,8 +136,12 @@ verify_sha256() {
 download() {
     local url="$1" dest="$2" expected_sha="${3:-}"
     local part="${dest}.part"
+    if [[ "$url" != http://* && "$url" != https://* ]]; then
+        echo "ERROR: Refusing non-HTTP(S) URL: $url" >&2
+        return 1
+    fi
     rm -f "$part" 2>/dev/null || true
-    if curl -fL --progress-bar --retry 3 --retry-delay 5 -o "$part" "$url"; then
+    if curl -fL --proto '=http,https' --proto-redir '=http,https' --progress-bar --retry 3 --retry-delay 5 -o "$part" "$url"; then
         if [[ -n "$expected_sha" ]] && ! verify_sha256 "$part" "$expected_sha"; then
             echo "ERROR: SHA-256 verification failed for $url" >&2
             rm -f "$part" 2>/dev/null || true

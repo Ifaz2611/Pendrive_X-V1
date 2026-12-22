@@ -102,8 +102,10 @@ echo [+] Puerto Ollama dinamico asignado: %OLLAMA_PORT%
 set "PID_FILE=%DATA_DIR%\.session_pids"
 if exist "%PID_FILE%" (
     for /f "usebackq tokens=1,2" %%a in ("%PID_FILE%") do (
-        echo %%a| findstr /r "^[0-9][0-9]*$" >nul && if not "%%a"=="0" taskkill /PID %%a /T /F >nul 2>&1
-        echo %%b| findstr /r "^[0-9][0-9]*$" >nul && if not "%%b"=="0" taskkill /PID %%b /T /F >nul 2>&1
+        set "PID_A=%%a"
+        set "PID_B=%%b"
+        echo !PID_A!| findstr /r "^[0-9][0-9]*$" >nul && if not "!PID_A!"=="0" taskkill /PID !PID_A! /T /F >nul 2>&1
+        echo !PID_B!| findstr /r "^[0-9][0-9]*$" >nul && if not "!PID_B!"=="0" taskkill /PID !PID_B! /T /F >nul 2>&1
     )
     del "%PID_FILE%" 2>nul
 )
@@ -246,7 +248,8 @@ if defined OLLAMA_PID (
 
 :: Fallback extremo pero SEGURO: solo si el exe esta en NUESTRA ruta USB
 for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -Command "Get-Process ollama -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:PX_OLLAMA_EXE} | Select-Object -ExpandProperty Id -First 1"`) do (
-    echo %%p| findstr /r "^[0-9][0-9]*$" >nul && taskkill /PID %%p /F /T >nul 2>&1
+    set "FOUND_PID=%%p"
+    echo !FOUND_PID!| findstr /r "^[0-9][0-9]*$" >nul && taskkill /PID !FOUND_PID! /F /T >nul 2>&1
 )
 
 :: Sincronizacion forzada de cache de escritura

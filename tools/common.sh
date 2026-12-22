@@ -402,12 +402,16 @@ px_print_lan_info() {
 px_kill_by_path() {
     local needle="$1"
     command -v pgrep >/dev/null 2>&1 || return 0
-    local pids pid
+    local pids pid cmdline
     pids=$(pgrep -f "$needle" 2>/dev/null || true)
     if [[ -n "$pids" ]]; then
         for pid in $pids; do
             [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
-            kill -9 "$pid" 2>/dev/null || true
+            # Require a path boundary so a similar USB prefix cannot match.
+            cmdline=$(ps -o args= -p "$pid" 2>/dev/null || true)
+            case "$cmdline" in
+                *"$needle"/*|*"$needle"\ *|*"$needle") kill -9 "$pid" 2>/dev/null || true ;;
+            esac
         done
     fi
 }

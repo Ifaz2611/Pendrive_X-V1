@@ -747,7 +747,7 @@ function Invoke-SafeDownload {
         }
         # Secure TLS: removed --ssl-no-revoke; use --fail for HTTP errors, -L follow redirects
         # Construct curl arguments: follow redirects, fail on HTTP errors, show progress bar, and retry on network issues.
-        $curlArgs = @("-L", "--fail", "--progress-bar", "--retry", "2", "--retry-delay", "5") + $resumeFlag + @($Url, "-o", $tmp)
+        $curlArgs = @("-L", "--proto", "=http,https", "--proto-redir", "=http,https", "--fail", "--progress-bar", "--retry", "2", "--retry-delay", "5") + $resumeFlag + @($Url, "-o", $tmp)
         & curl.exe @curlArgs
         $curlOk = ($LASTEXITCODE -eq 0)
         # curl -C - returns 33 if range not satisfiable (already complete) — treat as ok

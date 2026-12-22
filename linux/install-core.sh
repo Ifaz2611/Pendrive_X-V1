@@ -392,13 +392,19 @@ download_file() {
     local url="$1" dest="$2" expected_sha="${3:-}"
     local tmp="${dest}.part"
 
+    # Only fetch over HTTP(S); reject file://, ftp:// and other schemes.
+    if [[ "$url" != http://* && "$url" != https://* ]]; then
+        echo -e "${RED}      Refusing non-HTTP(S) URL: $url${NC}" >&2
+        return 1
+    fi
+
     # If .part exists, try resume; else start fresh
     local resume_flag=""
     if [[ -f "$tmp" ]]; then
         resume_flag="-C -"
     fi
     # --fail treats HTTP >=400 as error; -L follows redirects
-    if curl -fL --progress-bar --retry 2 --retry-delay 5 $resume_flag -o "$tmp" "$url"; then
+    if curl -fL --proto '=http,https' --proto-redir '=http,https' --progress-bar --retry 2 --retry-delay 5 $resume_flag -o "$tmp" "$url"; then
         if [[ -n "$expected_sha" ]] && ! verify_sha256 "$tmp" "$expected_sha"; then
             echo -e "${RED}      SHA-256 verification failed for $url - deleting download.${NC}"
             rm -f "$tmp"

@@ -95,7 +95,7 @@ function Invoke-Download {
     $part = "$Dest.part"
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         if ($attempt -gt 1) { Write-Host "    Retry $attempt..." -ForegroundColor Yellow }
-        $curlArgs = @("-L", "--fail", "--progress-bar", "--retry", "2", "--retry-delay", "5", "-o", $part, $Url)
+        $curlArgs = @("-L", "--proto", "=http,https", "--proto-redir", "=http,https", "--fail", "--progress-bar", "--retry", "2", "--retry-delay", "5", "-o", $part, $Url)
         & curl.exe @curlArgs
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt $MinBytes) {
             if (-not [string]::IsNullOrWhiteSpace($ExpectedSHA256)) {

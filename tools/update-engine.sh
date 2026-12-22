@@ -74,8 +74,12 @@ verify_sha256() {
 download() {
     local url="$1" dest="$2" expected_sha="${3:-}"
     local part="${dest}.part"
+    if [[ "$url" != http://* && "$url" != https://* ]]; then
+        warn "Refusing non-HTTP(S) URL: $url"
+        return 1
+    fi
     rm -f "$part" 2>/dev/null || true
-    if curl -fL --progress-bar --retry 3 --retry-delay 5 -o "$part" "$url"; then
+    if curl -fL --proto '=http,https' --proto-redir '=http,https' --progress-bar --retry 3 --retry-delay 5 -o "$part" "$url"; then
         if [[ -n "$expected_sha" ]] && ! verify_sha256 "$part" "$expected_sha"; then
             warn "SHA-256 verification failed for $url - deleting download"
             rm -f "$part" 2>/dev/null || true
@@ -109,7 +113,7 @@ check_zip_members() {
     while IFS= read -r entry; do
         [[ -z "$entry" ]] && continue
         case "$entry" in
-            /*|..|../*|*/../*|*/..)
+            /*|..|../*|*/../*|*/..|*\\*)
                 warn "Refusing unsafe archive entry: $entry"
                 return 1
                 ;;
@@ -151,14 +155,27 @@ extract_archive() {
 stop_usb_apps() {
     local needle="$1"
     command -v pgrep >/dev/null 2>&1 || return 0
-    local pids
+    local pids pid cmdline
     pids=$(pgrep -f "$needle" 2>/dev/null || true)
     if [[ -n "$pids" ]]; then
         warn "Stopping running processes from the USB before update..."
-        echo "$pids" | xargs kill 2>/dev/null || true
+        for pid in $pids; do
+            [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
+            # Require a path boundary so a similar USB prefix cannot match.
+            cmdline=$(ps -o args= -p "$pid" 2>/dev/null || true)
+            case "$cmdline" in
+                *"$needle"/*|*"$needle"\ *|*"$needle") kill "$pid" 2>/dev/null || true ;;
+            esac
+        done
         sleep 1
         pids=$(pgrep -f "$needle" 2>/dev/null || true)
-        [[ -n "$pids" ]] && echo "$pids" | xargs kill -9 2>/dev/null || true
+        for pid in $pids; do
+            [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
+            cmdline=$(ps -o args= -p "$pid" 2>/dev/null || true)
+            case "$cmdline" in
+                *"$needle"/*|*"$needle"\ *|*"$needle") kill -9 "$pid" 2>/dev/null || true ;;
+            esac
+        done
     fi
 }
 

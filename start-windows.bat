@@ -433,14 +433,16 @@ set "AUTO_TUNE=!CFG_AUTO_TUNE!"
 
 if exist "%TOOLS%\hardware.ps1" (
     for /f "usebackq tokens=1,* delims==" %%a in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%TOOLS%\hardware.ps1" -ModelPath "%MODEL_PATH%"`) do (
-        if /I "%%a"=="PENDRIVE_ACCEL" set "HW_ACCEL=%%b"
-        if /I "%%a"=="PENDRIVE_GPU_NAME" set "HW_GPU_NAME=%%b"
-        if /I "%%a"=="PENDRIVE_VRAM_GB" set "HW_VRAM_GB=%%b"
-        if /I "%%a"=="PENDRIVE_NGL" set "HW_NGL=%%b"
-        if /I "%%a"=="PENDRIVE_THREADS" set "HW_THREADS=%%b"
-        if /I "%%a"=="PENDRIVE_CTX" set "HW_CTX=%%b"
-        if /I "%%a"=="PENDRIVE_RAM_GB" set "HW_RAM_GB=%%b"
-        if /I "%%a"=="PENDRIVE_ACCEL_NOTE" set "HW_ACCEL_NOTE=%%b"
+        set "HW_KEY=%%a"
+        set "HW_VAL=%%b"
+        if /I "!HW_KEY!"=="PENDRIVE_ACCEL" set "HW_ACCEL=!HW_VAL!"
+        if /I "!HW_KEY!"=="PENDRIVE_GPU_NAME" set "HW_GPU_NAME=!HW_VAL!"
+        if /I "!HW_KEY!"=="PENDRIVE_VRAM_GB" set "HW_VRAM_GB=!HW_VAL!"
+        if /I "!HW_KEY!"=="PENDRIVE_NGL" set "HW_NGL=!HW_VAL!"
+        if /I "!HW_KEY!"=="PENDRIVE_THREADS" set "HW_THREADS=!HW_VAL!"
+        if /I "!HW_KEY!"=="PENDRIVE_CTX" set "HW_CTX=!HW_VAL!"
+        if /I "!HW_KEY!"=="PENDRIVE_RAM_GB" set "HW_RAM_GB=!HW_VAL!"
+        if /I "!HW_KEY!"=="PENDRIVE_ACCEL_NOTE" set "HW_ACCEL_NOTE=!HW_VAL!"
     )
 )
 
@@ -526,6 +528,10 @@ if "%SERVER_MODE%"=="1" (
     ) else (
         if exist "%TOOLS%\lan-chat.ps1" (
             for /f "usebackq tokens=*" %%p in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%TOOLS%\lan-chat.ps1" -Start -Port %LAN_CHAT_PORT% -OllamaUrl http://127.0.0.1:%ENGINE_PORT% -Model "%MODEL_NAME%" -LogFile "%LOG_DIR%\lan-chat-%LOG_TS%.log"`) do set "CHAT_PID=%%p"
+            if defined CHAT_PID (
+                echo !CHAT_PID!| findstr /r "^[0-9][0-9]*$" >nul
+                if errorlevel 1 set "CHAT_PID="
+            )
             if defined CHAT_PID echo !CHAT_PID! >> "%PID_FILE%" 2>nul
             set "LAN_URL=http://!LAN_IP!:%LAN_CHAT_PORT%/"
         ) else (
@@ -556,7 +562,9 @@ if exist "%~dp0models\installed-models.txt" (
     echo.
     echo Installed models:
     for /f "usebackq tokens=1,2,3 delims=|" %%a in ("%~dp0models\installed-models.txt") do (
-        echo   - %%b [%%c]
+        set "IM_NAME=%%b"
+        set "IM_LABEL=%%c"
+        echo   - !IM_NAME! [!IM_LABEL!]
     )
     echo.
 )
@@ -614,7 +622,8 @@ pause
 set "PID_FILE=%~dp0anythingllm_data\.session_pids"
 if exist "%PID_FILE%" (
     for /f "usebackq tokens=1" %%a in ("%PID_FILE%") do (
-        echo %%a| findstr /r "^[0-9][0-9]*$" >nul && taskkill /PID "%%a" /T /F >nul 2>&1
+        set "STOP_PID=%%a"
+        echo !STOP_PID!| findstr /r "^[0-9][0-9]*$" >nul && taskkill /PID "!STOP_PID!" /T /F >nul 2>&1
     )
     del "%PID_FILE%" 2>nul
 )
